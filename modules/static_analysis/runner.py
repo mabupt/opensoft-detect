@@ -17,7 +17,7 @@ def run(manifest_path: Path, config: Config) -> Path:
     """执行模块1静态分析，产出 ``output/findings.json``。
 
     流程：
-    1. 构造 StaticOrchestrator（内置 Semgrep / CodeQL / DepChecker 三引擎）；
+    1. 构造 StaticOrchestrator（内置 Semgrep / Bandit / CodeQL / DepChecker）；
     2. analyze_all 依可用性运行各引擎并收集结果（单引擎失败自动降级）；
     3. 跨引擎去重、按严重程度排序；
     4. 与 engine_results 一起落盘。

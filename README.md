@@ -22,7 +22,7 @@ JSON/HTML 报告（四级置信度、CWE-ATT&CK 关联、修复 Diff）。
 main.py  ── 主控流程（CLI 解析 + 流水线调度）
 │
 ├─ modules/preprocess          模块0  文件遍历与过滤 → file_manifest.json
-├─ modules/static_analysis     模块1  Semgrep / CodeQL / pip-audit → findings.json
+├─ modules/static_analysis     模块1  Semgrep / Bandit / CodeQL / pip-audit → findings.json
 ├─ modules/context_enrichment  模块2  AST 路由/参数提取 + 代码切片 + Qdrant 检索 → enriched_findings.json
 ├─ modules/llm_analysis        模块3  大模型误报研判 + 漏洞特征闭环(存取 Qdrant) → verified_findings.json
 ├─ modules/dynamic_verification 模块4  Import Hook 三层补丁 + 双轨检测 + Docker 沙箱 → dynamic_findings.json
@@ -40,7 +40,7 @@ main.py  ── 主控流程（CLI 解析 + 流水线调度）
 | CodeQL | `codeql/codeql-bundle-win64/codeql/codeql.exe`（离线套件，仓库不含，需自行下载到该路径） |
 | Qdrant | 容器 `opensoft_qdrant`（6333），集合 `security_knowledge`（384 维 bge 模型，缓存于 `models/fastembed_cache`） |
 | Docker | 动态验证必需（不可用时自动降级为纯静态结论） |
-| 依赖 | `pip install -r requirements.txt` + `semgrep` / `pip-audit` |
+| 依赖 | `pip install -r requirements.txt` + `semgrep` / `bandit` / `pip-audit` |
 
 ### 环境变量（LLM，可选；未配置时模块3 自动降级，静态结论独立成立）
 
@@ -79,7 +79,7 @@ git clone https://github.com/mabupt/opensoft-detect.git
 cd opensoft-detect
 python -m venv .venv && . .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-pip install semgrep pip-audit                     # 外部静态引擎（可选，缺失时自动降级）
+pip install semgrep bandit pip-audit              # 外部静态引擎（可选，缺失时自动降级）
 ```
 
 > 本项目按**工具**（而非可安装库）组织，请从源码目录运行 `main.py`；以库形式分发（PyPI）需要

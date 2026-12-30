@@ -39,9 +39,10 @@ logger = logging.getLogger("opensoft_detect.static_analysis")
 _TOOL_PRIORITY: dict[str, int] = {
     "codeql": 0,
     "semgrep": 1,
-    "pip_audit": 2,
-    "dynamic": 3,
-    "llm": 4,
+    "bandit": 2,
+    "pip_audit": 3,
+    "dynamic": 4,
+    "llm": 5,
 }
 #: 严重程度排序（值越大越严重，用于排序与折叠）
 _SEV_ORDER: dict[str, int] = {
@@ -80,16 +81,18 @@ class StaticOrchestrator:
         self.analyzers.append(analyzer)
 
     def _default_analyzers(self) -> list[AnalyzerBase]:
-        """构造默认三引擎（懒导入避免循环依赖）。
+        """构造默认引擎（懒导入避免循环依赖）。
 
         :return: 分析器实例列表。
         """
+        from modules.static_analysis.bandit_runner import BanditRunner
         from modules.static_analysis.codeql_runner import CodeQLRunner
         from modules.static_analysis.dep_checker import DepChecker
         from modules.static_analysis.semgrep_runner import SemgrepRunner
 
         return [
             SemgrepRunner(self.config.tools),
+            BanditRunner(self.config.tools),
             CodeQLRunner(self.config.tools),
             DepChecker(self.config.tools),
         ]
@@ -276,7 +279,7 @@ def dedupe_findings(findings: list[Finding]) -> list[Finding]:
 
     # 3) 代码类引擎按漏洞位并组；其余（依赖/无位置）原样保留
     code_idx: list[int] = [i for i, f in enumerate(unique)
-                           if f.tool in (ToolName.CODEQL, ToolName.SEMGREP)
+                           if f.tool in (ToolName.CODEQL, ToolName.SEMGREP, ToolName.BANDIT)
                            and f.location is not None]
     code_set: set[int] = set(code_idx)
     others: list[Finding] = [f for i, f in enumerate(unique) if i not in code_set]

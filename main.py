@@ -99,7 +99,7 @@ def _run_preprocess(config: Config) -> Path:
 def _run_static_analysis(manifest_path: Path, config: Config) -> Path:
     """模块1。"""
     from modules.static_analysis.runner import run as run_static
-    logger.info("[2/6] 模块1 static_analysis：Semgrep/CodeQL/pip-audit 基于 %s", manifest_path)
+    logger.info("[2/6] 模块1 static_analysis：Semgrep/Bandit/CodeQL/pip-audit 基于 %s", manifest_path)
     out = run_static(manifest_path, config)
     logger.info("[2/6] 模块1 完成 -> %s", out)
     return out

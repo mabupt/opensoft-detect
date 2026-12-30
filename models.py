@@ -56,6 +56,7 @@ class ToolName(str, Enum):
 
     SEMGREP = "semgrep"
     CODEQL = "codeql"
+    BANDIT = "bandit"      # PyCQA Bandit（Python 专用规则库，成熟开源规则）
     PIP_AUDIT = "pip_audit"
     LLM = "llm"            # LLM 补充研判阶段新增的发现（很少用）
     DYNAMIC = "dynamic"    # 动态验证新增的运行时发现

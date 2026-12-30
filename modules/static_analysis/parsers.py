@@ -593,6 +593,111 @@ def parse_pip_audit_json(raw: Any, dep_file: str = "") -> list[Finding]:
 
 
 # ---------------------------------------------------------------------------
+# Bandit JSON 解析
+# ---------------------------------------------------------------------------
+
+#: Bandit 中属于"弱审计提示"而非可利用漏洞的检查项（不计入漏洞误报率口径）
+_BANDIT_WEAKNESS_TESTS: frozenset[str] = frozenset({
+    "B101",  # assert_used
+    "B105", "B106", "B107",  # hardcoded_password_*
+    "B110",  # try_except_pass
+    "B404",  # blacklist: import subprocess（仅审计提示）
+    "B603",  # subprocess_without_shell_equals_true（仅审计提示）
+    "B607",  # start_process_with_partial_path（仅审计提示）
+})
+
+_BANDIT_SEVERITY: dict[str, Severity] = {
+    "LOW": Severity.LOW,
+    "MEDIUM": Severity.MEDIUM,
+    "HIGH": Severity.HIGH,
+}
+
+_BANDIT_CONFIDENCE: dict[str, ConfidenceLevel] = {
+    "LOW": ConfidenceLevel.LOW,
+    "MEDIUM": ConfidenceLevel.MEDIUM,
+    "HIGH": ConfidenceLevel.HIGH,
+}
+
+
+def parse_bandit_json(text_or_raw: Any) -> list[Finding]:
+    """解析 Bandit ``-f json`` 输出为 Finding 列表。
+
+    Bandit JSON 结构：``{"results": [{"filename","line_number","code","test_id",
+    "test_name","issue_severity","issue_confidence","issue_cwe":{"id","link"},
+    "issue_text","more_info"}], "errors": [...]}``。
+
+    :param text_or_raw: Bandit 输出文本（str）或已解析的 dict。
+    :return: Finding 列表（宽容解析，单条异常跳过）。
+    """
+    raw: Any = text_or_raw
+    if isinstance(text_or_raw, str):
+        try:
+            raw = json.loads(text_or_raw)
+        except json.JSONDecodeError:
+            logger.warning("Bandit JSON 解析失败（输出非 JSON）")
+            return []
+    if not isinstance(raw, dict):
+        return []
+
+    findings: list[Finding] = []
+    for r in raw.get("results") or []:
+        try:
+            if not isinstance(r, dict):
+                continue
+            file_path: str = str(r.get("filename") or r.get("file_path") or "")
+            line: int = _safe_int(r.get("line_number"), 1)
+            test_id: str = str(r.get("test_id") or "").strip()
+            test_name: str = str(r.get("test_name") or "").strip()
+            rule_id: str = f"{test_id}:{test_name}" if test_id and test_name \
+                else (test_id or test_name)
+            cwe_obj: Any = r.get("issue_cwe")
+            cwes: list[str] = []
+            cwe_link: str = ""
+            if isinstance(cwe_obj, dict) and cwe_obj.get("id") is not None:
+                try:
+                    cwes = [f"CWE-{int(cwe_obj['id']):03d}"]
+                except (TypeError, ValueError):
+                    cwes = _cwe([str(cwe_obj.get("id"))])
+                cwe_link = str(cwe_obj.get("link") or "")
+            sev: Severity = _BANDIT_SEVERITY.get(
+                str(r.get("issue_severity") or "").upper(), Severity.MEDIUM)
+            conf: ConfidenceLevel = _BANDIT_CONFIDENCE.get(
+                str(r.get("issue_confidence") or "").upper(), ConfidenceLevel.MEDIUM)
+            message: str = str(r.get("issue_text") or "").strip()
+            more_info: str = str(r.get("more_info") or "")
+            snippet: str = _snippet_of(str(r.get("code") or "").strip(), 500)
+            loc = Location(file_path=file_path, start_line=line, end_line=line,
+                           snippet=snippet)
+            meta: dict[str, Any] = {
+                "bandit": {"test_id": test_id, "test_name": test_name,
+                           "issue_confidence": str(r.get("issue_confidence") or ""),
+                           "cwe_link": cwe_link, "more_info": more_info},
+                "rule_url": more_info or cwe_link,
+            }
+            if test_id in _BANDIT_WEAKNESS_TESTS:
+                meta["finding_kind"] = "weakness"
+            findings.append(Finding(
+                id=make_id(ToolName.BANDIT, file_path, rule_id, line),
+                tool=ToolName.BANDIT,
+                rule_id=rule_id,
+                rule_name=test_name,
+                rule_url=more_info or cwe_link,
+                severity=sev,
+                message=message,
+                cwe_ids=cwes,
+                file_path=file_path,
+                location=loc,
+                confidence=conf,
+                status=VulnerabilityStatus.NEW,
+                raw=r,
+                metadata=meta,
+            ))
+        except Exception:  # noqa: BLE001 - 单条坏数据不影响整批
+            logger.warning("解析 Bandit 单条结果失败，已跳过", exc_info=True)
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # 外部工具子进程通用执行
 # ---------------------------------------------------------------------------
 

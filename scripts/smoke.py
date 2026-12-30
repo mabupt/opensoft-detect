@@ -308,6 +308,29 @@ def check_key_functions() -> list[str]:
         {"q": "__CAN__"}, prev_analysis="")
     expect("track_a" in usr_p and "next_params" in sys_p, "反馈闭环 prompt 构建异常")
 
+    # 15) Bandit JSON 解析（CWE / 严重度 / 弱点分级 / 去重键）
+    from modules.static_analysis.parsers import parse_bandit_json
+    bandit_raw = {"results": [{
+        "filename": "a.py", "line_number": 7, "code": "eval(x)\n",
+        "test_id": "B307", "test_name": "eval",
+        "issue_severity": "MEDIUM", "issue_confidence": "HIGH",
+        "issue_cwe": {"id": 78, "link": "https://cwe.mitre.org/data/definitions/78.html"},
+        "issue_text": "Use of eval detected.", "more_info": "https://bandit.readthedocs.io/",
+    }, {
+        "filename": "a.py", "line_number": 9, "code": "password = 'x'\n",
+        "test_id": "B105", "test_name": "hardcoded_password_string",
+        "issue_severity": "LOW", "issue_confidence": "MEDIUM",
+        "issue_cwe": {"id": 259, "link": ""}, "issue_text": "Possible hardcoded password.",
+        "more_info": "",
+    }]}
+    bf = parse_bandit_json(bandit_raw)
+    expect(len(bf) == 2 and bf[0].tool == ToolName.BANDIT
+           and bf[0].cwe_ids == ["CWE-078"] and bf[0].severity == Severity.MEDIUM
+           and bf[0].confidence.value == "high"
+           and bf[0].rule_id == "B307:eval" and "eval(x)" in (bf[0].location.snippet or ""),
+           "Bandit 解析异常")
+    expect(bf[1].metadata.get("finding_kind") == "weakness", "Bandit 弱点分级未标记 B105")
+
     print(f"[smoke] 关键函数断言：{total - len(failures)}/{total} 通过")
     return failures
 

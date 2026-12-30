@@ -52,7 +52,7 @@ def classify_confidence(finding: Finding) -> str:
         return "high_suspicious"
     # 静态结论（无 LLM 参与也成立）
     judged: bool = bool(llm) and not llm.get("skipped")
-    if not judged and finding.tool in (ToolName.CODEQL, ToolName.SEMGREP) \
+    if not judged and finding.tool in (ToolName.CODEQL, ToolName.SEMGREP, ToolName.BANDIT) \
             and finding.severity in (Severity.CRITICAL, Severity.HIGH):
         finding.metadata["static_only"] = True
         return "high_suspicious"

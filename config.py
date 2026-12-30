@@ -290,6 +290,9 @@ class ToolConfig:
     semgrep_rules_dir: Path = WORKSPACE_ROOT / "rules" / "semgrep"
     semgrep_timeout: int = 300
 
+    bandit_bin: str = "bandit"
+    bandit_timeout: int = 300
+
     codeql_bin: Path = WORKSPACE_ROOT / "codeql" / "codeql-bundle-win64" / "codeql" / "codeql.exe"
     # 指向 bundle 内置离线 Python code-scanning 查询套件
     # 可用 OPENSOFT_CODEQL_SUITE=security-extended / security-and-quality 等切换同为 bundle 内的套件
