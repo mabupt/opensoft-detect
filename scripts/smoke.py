@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import pkgutil
 import sys
 from pathlib import Path
@@ -41,8 +42,11 @@ def check_key_functions() -> list[str]:
     :return: 失败信息列表（空表示全部通过）。
     """
     failures: list[str] = []
+    total = 0
 
     def expect(cond: bool, msg: str) -> None:
+        nonlocal total
+        total += 1
         if not cond:
             failures.append(msg)
 
@@ -93,7 +97,180 @@ def check_key_functions() -> list[str]:
     ConfigLoader._redact(redacted)
     expect("sk-secret" not in str(redacted), "配置快照未脱敏")
 
-    print(f"[smoke] 关键函数断言：{4 - len(failures)}/4 通过")
+    # 5) 2.0 解析器：CodeQL codeFlows -> taint_flow（首步 source / 末步 sink）
+    from modules.static_analysis.parsers import parse_codeql_sarif, parse_semgrep_json
+
+    sarif = {"runs": [{
+        "tool": {"driver": {"rules": [{
+            "id": "py/test", "name": "t",
+            "properties": {"tags": ["external/cwe/cwe-078"],
+                           "security-severity": "8.8", "precision": "high"},
+            "defaultConfiguration": {"level": "error"}}]}},
+        "results": [{
+            "ruleId": "py/test", "ruleIndex": 0, "level": "error",
+            "message": {"text": "cmd"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "a.py"},
+                                                "region": {"startLine": 10, "startColumn": 1}}}],
+            "partialFingerprints": {"primaryLocationLineHash": "abc123"},
+            "relatedLocations": [{"physicalLocation": {"artifactLocation": {"uri": "b.py"},
+                                                       "region": {"startLine": 3}},
+                                  "message": {"text": "source"}}],
+            "codeFlows": [{"threadFlows": [{"locations": [
+                {"location": {"physicalLocation": {"artifactLocation": {"uri": "a.py"},
+                                                   "region": {"startLine": 2}},
+                              "message": {"text": "ControlFlowNode for request"}}},
+                {"location": {"physicalLocation": {"artifactLocation": {"uri": "a.py"},
+                                                   "region": {"startLine": 10}},
+                              "message": {"text": "ControlFlowNode for cmd"}}},
+            ]}]}],
+        }]}]}
+    fs = parse_codeql_sarif(sarif, target_root=None)
+    expect(len(fs) == 1 and len(fs[0].taint_flow) == 2, "CodeQL codeFlows 未解析为 taint_flow")
+    expect(bool(fs) and fs[0].taint_flow[0].node_type == "source"
+           and fs[0].taint_flow[-1].node_type == "sink", "taint_flow 首末步类型错误")
+    expect(bool(fs) and fs[0].metadata.get("fingerprint") == "abc123", "CodeQL 指纹未解析")
+    expect(bool(fs) and fs[0].metadata.get("security_severity") == 8.8,
+           "CodeQL security-severity 未解析")
+
+    # 6) Semgrep dataflow_trace 解析
+    sg = {"results": [{
+        "check_id": "python.taint.x", "path": "a.py",
+        "start": {"line": 10, "col": 1}, "end": {"line": 10, "col": 5},
+        "extra": {"message": "m", "severity": "WARNING", "lines": "eval(x)",
+                  "fingerprint": "fp1",
+                  "metadata": {"cwe": ["CWE-78"], "confidence": "LOW"},
+                  "dataflow_trace": {
+                      "taint_source": ["CliLoc", [{"path": "a.py", "start": {"line": 2},
+                                                    "end": {"line": 2}}, "request.args.get"]],
+                      "intermediate_vars": [{"location": {"path": "a.py",
+                                                          "start": {"line": 5},
+                                                          "end": {"line": 5}}, "content": "x"}],
+                      "taint_sink": ["CliLoc", [{"path": "a.py", "start": {"line": 10},
+                                                  "end": {"line": 10}}, "eval(x)"]]}}}]}
+    sgf = parse_semgrep_json(json.dumps(sg))
+    expect(bool(sgf) and len(sgf[0].taint_flow) == 3
+           and sgf[0].taint_flow[-1].node_type == "sink", "Semgrep dataflow_trace 未解析")
+    expect(bool(sgf) and sgf[0].metadata.get("fingerprint") == "fp1", "Semgrep 指纹未解析")
+
+    # 7) 归一化 + 合并式去重（多引擎印证 / pip_audit 不被折叠）
+    from modules.static_analysis.normalize import normalize_category
+    from modules.static_analysis.orchestrator import dedupe_findings
+
+    expect(normalize_category("py/command-line-injection", ["CWE-078"]) == "cmd_injection",
+           "归一化：command-line-injection 应为 cmd_injection")
+    expect(normalize_category("python.lang.security.audit.eval-usage", ["CWE-95"])
+           == normalize_category("py/code-injection", ["CWE-094"]) == "code_injection",
+           "归一化：eval-usage 与 code-injection 应同类")
+    expect(normalize_category("python.taint.request-to-dangerous",
+                              ["CWE-20", "CWE-78", "CWE-95", "CWE-502"]) == "",
+           "归一化：多类别通用规则应返回空串")
+
+    def _mk(tool: ToolName, rule: str, line: int, cwe: list[str]) -> Finding:
+        loc = Location(file_path="x.py", start_line=line, end_line=line)
+        f = Finding(id=f"{tool.value}-{rule}-{line}", tool=tool, rule_id=rule, message="m",
+                    file_path="x.py", location=loc, severity=Severity.HIGH)
+        f.cwe_ids = list(cwe)
+        return f
+
+    merged = dedupe_findings([_mk(ToolName.CODEQL, "py/code-injection", 10, ["CWE-94"]),
+                              _mk(ToolName.SEMGREP, "python.lang.security.audit.eval-usage",
+                                  10, ["CWE-95"])])
+    expect(len(merged) == 1 and merged[0].metadata.get("multi_engine") is True
+           and len(merged[0].metadata.get("corroboration") or []) == 2,
+           "去重：同位置两引擎命中应合并并保留 corroboration")
+    p1 = _mk(ToolName.PIP_AUDIT, "CVE-1", 1, [])
+    p2 = _mk(ToolName.PIP_AUDIT, "CVE-2", 1, [])
+    p1.file_path = p2.file_path = "req.txt"
+    expect(len(dedupe_findings([p1, p2])) == 2, "去重：pip_audit 被错误折叠")
+
+    # 8) 弱点分级：finding_kind=weakness 不计入漏洞误报率，单独统计
+    weak_fp = mk(VulnerabilityStatus.FALSE_POSITIVE, ToolName.SEMGREP)
+    weak_fp.metadata["finding_kind"] = "weakness"
+    fpw = compute_fp_rate([weak_fp])
+    expect(fpw["total_findings"] == 0 and fpw["weakness"]["total"] == 1
+           and fpw["weakness"]["excluded"] == 1, "弱点分级未从漏洞误报率口径剔除")
+
+    # 9) 角色路由：默认 triage=pool / investigator=tokenhub-glm-5.4
+    from modules.llm_analysis.roles import ROLES, role_target
+    expect("investigator" in ROLES and role_target("triage") == "pool",
+           "角色路由默认值异常")
+
+    # 10) Agent Memory：写入后可命中（临时目录，不污染真实缓存）
+    import tempfile
+    from modules.llm_analysis.memory import AgentMemory
+    with tempfile.TemporaryDirectory() as td:
+        mem = AgentMemory(path=Path(td) / "mem.json")
+        sig = AgentMemory.finding_signature(sanitized)
+        mem.put_investigation(sig, {"verdict": "true_positive", "confidence": "high"})
+        mem.put_tool_result("read_file", {"path": "a.py"}, "1: x=1")
+        expect(mem.get_investigation(sig) is not None, "agent 记忆：investigation 未命中")
+        expect(mem.get_tool_result("read_file", {"path": "a.py"}) == "1: x=1",
+               "agent 记忆：工具缓存未命中")
+
+    # 11) Agent 工具 + 循环（fake client：先调工具再给 final）
+    from modules.llm_analysis.agent import FindingInvestigator, InvestigationTools
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "a.py").write_text(
+            "def helper(x):\n    return eval(x)\n\ndef view(request):\n"
+            "    v = request.args.get('q')\n    return helper(v)\n", encoding="utf-8")
+        tools = InvestigationTools(sanitized, root)
+        expect("eval" in tools.t_search_symbol("helper") or "def helper" in tools.t_search_symbol("helper"),
+               "agent 工具 search_symbol 异常")
+        expect("return helper(v)" in tools.t_find_callers("helper"), "agent 工具 find_callers 异常")
+        expect("eval" in tools.t_find_callees("helper"), "agent 工具 find_callees 异常")
+
+        class _FakeAgentClient:
+            def __init__(self) -> None:
+                self.calls = 0
+            def chat_json(self, system: str, user: str) -> dict:
+                self.calls += 1
+                if self.calls == 1:
+                    return {"action": "tool", "tool": "read_file",
+                            "args": {"path": "a.py", "start": 1, "end": 10}}
+                return {"action": "final", "verdict": "true_positive", "confidence": "high",
+                        "reason": "eval(x) 直接执行", "cwe_ids": ["CWE-95"],
+                        "evidence": ["helper 调 eval"], "codeql_verified": "confirmed"}
+
+        inv = FindingInvestigator(_FakeAgentClient(), root, memory=None, max_steps=3)
+        res = inv.investigate(sanitized)
+        expect(res is not None and res.get("verdict") == "true_positive"
+               and res.get("steps") == 2 and len(res.get("tool_calls") or []) == 1,
+               "agent 循环（工具→final）异常")
+
+    # 11.5) verifier 独立复核
+    from modules.llm_analysis.agent import independent_verify
+
+    class _FakeVerifier:
+        def chat_json(self, system: str, user: str) -> dict:
+            return {"verdict": "false_positive", "confidence": "medium",
+                    "reason": "已有校验", "cwe_ids": []}
+
+    vr = independent_verify(_FakeVerifier(), sanitized)
+    expect(bool(vr) and vr.get("verdict") == "false_positive", "verifier 独立复核异常")
+
+    # 13) token 预算估算与耗尽
+    from modules.llm_analysis.budget import TokenBudget, est_tokens
+    b = TokenBudget(limit=10)
+    expect((not b.exceeded()) and est_tokens("a" * 20) == 10, "token 估算异常")
+    b.charge_prompt("x" * 100)
+    expect(b.exceeded(), "token 预算未触发")
+
+    # 14) P4：动态反馈成功参数写入 memory（dynamic hints）
+    with tempfile.TemporaryDirectory() as td:
+        m2 = AgentMemory(path=Path(td) / "m.json")
+        m2.put_dynamic_hint("k1", {"params": {"q": "__CAN__"}, "rounds": 1})
+        h = m2.get_dynamic_hint("k1")
+        expect(bool(h) and h.get("params", {}).get("q") == "__CAN__", "dynamic hint 记忆异常")
+
+    # 12) 动态反馈 prompt 构建
+    from modules.dynamic_verification.feedback import build_feedback_prompt
+    sys_p, usr_p = build_feedback_prompt(
+        sanitized, {"verdict": "retry_poc", "track_a": 3, "track_b": 0, "policy": 0},
+        {"q": "__CAN__"}, prev_analysis="")
+    expect("track_a" in usr_p and "next_params" in sys_p, "反馈闭环 prompt 构建异常")
+
+    print(f"[smoke] 关键函数断言：{total - len(failures)}/{total} 通过")
     return failures
 
 

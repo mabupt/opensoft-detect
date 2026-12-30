@@ -72,32 +72,51 @@ def confidence_distribution(findings: Iterable[Finding]) -> dict[str, int]:
     return counts
 
 
+def is_weakness(finding: Finding) -> bool:
+    """是否为"弱点/审计提示"类 Finding（metadata.finding_kind == "weakness"）。
+
+    这类规则（except-pass、硬编码口令/密钥等）是真实的代码弱点但不是"可利用漏洞"，
+    LLM 往往判 false_positive；若与漏洞混在一起会把漏洞误报率指标污染。
+    """
+    return str((finding.metadata or {}).get("finding_kind", "")) == "weakness"
+
+
 def compute_fp_rate(findings: Iterable[Finding],
                     dropped_count: int = 0) -> dict[str, Any]:
-    """误报率统计。
+    """误报率统计（**漏洞口径**，弱点类单列）。
 
     口径（写入报告的 assumptions）：
     - TP = confirmed + high_suspicious（被判为真实）
     - FP = excluded（LLM 误报 + 动态 rejected + 预过滤排除）
     - false_positive_rate = FP / (TP + FP)；无判定样本时为 0 并置 unrated=True
+    - ``finding_kind == "weakness"`` 的规则不计入漏洞口径，单独列在 ``weakness`` 中
 
     :param findings: 已过滤后进入研判的 Finding。
     :param dropped_count: 预过滤丢弃数（并入 FP）。
     :return: 统计字典。
     """
-    dist = confidence_distribution(findings)
+    items = list(findings)
+    vuln = [f for f in items if not is_weakness(f)]
+    weak = [f for f in items if is_weakness(f)]
+    dist = confidence_distribution(vuln)
     tp: int = dist["confirmed"] + dist["high_suspicious"]
     fp: int = dist["excluded"] + dropped_count
     total: int = tp + fp
     rate: float = 0.0
     if total:
         rate = round(fp / total, 4)
+    wdist = confidence_distribution(weak)
     return {
         "total_findings": total,
         "true_positives": tp,
         "false_positives": fp,
         "false_positive_rate": rate,
-        "by_engine": _fp_rate_by_engine(findings),
+        "by_engine": _fp_rate_by_engine(vuln),
+        "weakness": {
+            "total": len(weak),
+            "excluded": wdist["excluded"],
+            "flagged": len(weak) - wdist["excluded"],
+        },
         "unrated": (total == 0),
     }
 

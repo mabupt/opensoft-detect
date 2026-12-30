@@ -26,6 +26,14 @@ WORKSPACE_ROOT: Path = Path(__file__).resolve().parent
 # 中间数据与报告统一输出目录
 OUTPUT_DIR: Path = WORKSPACE_ROOT / "output"
 
+# 本地密钥配置：项目根的 .env（已 gitignore，不入库）在导入期自动加载；
+# override=False —— 已存在的环境变量优先，便于临时覆盖（如切换 OPENSOFT_LLM_PRESET）。
+try:
+    from dotenv import load_dotenv as _load_dotenv
+    _load_dotenv(WORKSPACE_ROOT / ".env", override=False)
+except Exception:  # noqa: BLE001 - python-dotenv 缺失时静默跳过（纯环境变量方式照常可用）
+    pass
+
 
 # ---------------------------------------------------------------------------
 # 预处理过滤规则默认值（模块0）
@@ -104,6 +112,96 @@ class QdrantConfig:
     fp_feature_collection: str = "fp_features"
 
 
+# ---------------------------------------------------------------------------
+# LLM 预设：日常测试可用的免费/低价通道（设 OPENSOFT_LLM_PRESET 即可一键切换）
+# ---------------------------------------------------------------------------
+
+#: 预设名 -> 网关参数；``key_env`` 指向本机 .env / 环境中该供应商的密钥变量名
+#: （密钥本身绝不写进仓库）。显式设置的 OPENSOFT_LLM_PROVIDER/API_BASE/MODEL/API_KEY
+#: 优先级高于预设。
+LLM_PRESETS: dict[str, dict[str, str]] = {
+    "glm-4.7-flash": {          # 智谱 BigModel（Anthropic 兼容），免费
+        "provider": "anthropic",
+        "api_base": "https://open.bigmodel.cn/api/anthropic",
+        "model": "glm-4.7-flash",
+        "key_env": "OPENSOFT_KEY_ZHIPU",
+    },
+    "qianfan": {                # 百度千帆（按账号实际可用模型 ernie-light-dt-1.0）
+        "provider": "openai",
+        "api_base": "https://qianfan.baidubce.com/v2",
+        "model": "ernie-light-dt-1.0",
+        "key_env": "OPENSOFT_KEY_QIANFAN",
+    },
+    "spark": {                  # 讯飞星火 MaaS（模型 spark-x2.6-1.7b，含 reasoning）
+        "provider": "openai",
+        "api_base": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+        "model": "spark-x2.6-1.7b",
+        "key_env": "OPENSOFT_KEY_SPARK",
+    },
+    "tokenhub-glm-5.4": {       # 腾讯云 TokenHub（付费，效果最好）
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "glm-5.4",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-minimax-m3": {    # 腾讯云 TokenHub MiniMax-M3
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "minimax-m3",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-glm-5.3-flash": {  # 腾讯云 TokenHub GLM-5.3-Flash（推理模型，需大 max_tokens）
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "glm-5.3-flash",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-glm-5.3": {
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "glm-5.3",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-glm-5.2": {
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "glm-5.2",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    # 火山方舟（Ark）—— 新模型，适合 investigator/verifier（多步推理）
+    "ark-glm-5.3-flash": {
+        "provider": "openai",
+        "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "model": "glm-5-3-flash-260828",
+        "key_env": "OPENSOFT_KEY_ARK",
+    },
+    "ark-deepseek-v4.1-flash": {
+        "provider": "openai",
+        "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "model": "deepseek-v4-1-flash-economy-261214",
+        "key_env": "OPENSOFT_KEY_ARK",
+    },
+    "ark-doubao-seed-2.1-lite": {
+        "provider": "openai",
+        "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "model": "doubao-seed-2-1-lite-260915",
+        "key_env": "OPENSOFT_KEY_ARK",
+    },
+    "ark-glm-5.4": {
+        "provider": "openai",
+        "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "model": "glm-5-4-261123",
+        "key_env": "OPENSOFT_KEY_ARK",
+    },
+}
+
+
+def active_llm_preset() -> dict[str, str]:
+    """返回当前 ``OPENSOFT_LLM_PRESET`` 对应的预设参数（未设置/未知名字时返回空 dict）。"""
+    name = os.environ.get("OPENSOFT_LLM_PRESET", "").strip()
+    return dict(LLM_PRESETS.get(name, {})) if name else {}
+
+
 @dataclass
 class LLMConfig:
     """大模型调用配置（provider: anthropic / openai）。
@@ -112,25 +210,70 @@ class LLMConfig:
     - ``temperature=0`` 消除随机性
     - 单次请求超时 30s
     - 失败最多重试 ``max_retries``(3) 轮
+
+    网关/模型选择优先级：显式环境变量 > ``OPENSOFT_LLM_PRESET`` 预设 > 默认值。
     """
 
     # provider: anthropic / openai(含兼容网关如智谱 bigmodel)。
     # 运行时通过环境变量覆盖默认值，避免把密钥/网关写进代码：
-    #   OPENSOFT_LLM_PROVIDER / OPENSOFT_LLM_API_BASE / OPENSOFT_LLM_MODEL
-    provider: str = field(default_factory=lambda: os.environ.get("OPENSOFT_LLM_PROVIDER", "anthropic"))
-    api_base: str = field(default_factory=lambda: os.environ.get("OPENSOFT_LLM_API_BASE", ""))
-    # 兼容两种 provider 的 Key 注入：anthropic 读 ANTHROPIC_API_KEY，openai 读 OPENAI_API_KEY
+    #   OPENSOFT_LLM_PROVIDER / OPENSOFT_LLM_API_BASE / OPENSOFT_LLM_MODEL / OPENSOFT_LLM_API_KEY
+    provider: str = field(default_factory=lambda: (
+        os.environ.get("OPENSOFT_LLM_PROVIDER")
+        or active_llm_preset().get("provider", "anthropic")))
+    api_base: str = field(default_factory=lambda: (
+        os.environ.get("OPENSOFT_LLM_API_BASE")
+        or active_llm_preset().get("api_base", "")))
+    # Key 注入顺序：OPENSOFT_LLM_API_KEY > 预设对应的 OPENSOFT_KEY_*
+    # > ANTHROPIC_API_KEY / OPENAI_API_KEY
     api_key: str = field(default_factory=lambda: (
-        os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY", "")))
-    model: str = field(default_factory=lambda: os.environ.get("OPENSOFT_LLM_MODEL", "claude-sonnet-5"))
+        os.environ.get("OPENSOFT_LLM_API_KEY")
+        or os.environ.get(active_llm_preset().get("key_env", "OPENSOFT_KEY_NONE"), "")
+        or os.environ.get("ANTHROPIC_API_KEY")
+        or os.environ.get("OPENAI_API_KEY", "")))
+    model: str = field(default_factory=lambda: (
+        os.environ.get("OPENSOFT_LLM_MODEL")
+        or active_llm_preset().get("model", "claude-sonnet-5")))
     temperature: float = 0.0
-    max_tokens: int = 4096
-    request_timeout: float = 30.0
-    max_retries: int = 3
+    # 推理型模型（如 GLM-5.4）需要更大输出预算与更长超时：可用环境变量调整（默认不变）
+    max_tokens: int = field(
+        default_factory=lambda: int(os.environ.get("OPENSOFT_LLM_MAX_TOKENS") or 4096))
+    request_timeout: float = field(
+        default_factory=lambda: float(os.environ.get("OPENSOFT_LLM_TIMEOUT") or 30.0))
+    max_retries: int = field(
+        default_factory=lambda: int(os.environ.get("OPENSOFT_LLM_RETRIES") or 3))
+    # 推理强度（部分推理模型支持 low/high/max）：low 可大幅提速（实测 tokenhub glm-5.3-flash 27s→5s）
+    reasoning_effort: str = field(
+        default_factory=lambda: os.environ.get("OPENSOFT_LLM_REASONING_EFFORT", "").strip())
     json_mode: bool = True                     # 强制 JSON 结构化输出
     # 判定缓存：相同 (provider/model/system/user) 直接复用结果（省钱、可复现、回归不重复烧额度）
     cache_enabled: bool = True
     cache_ttl_days: int = 30
+
+
+#: CodeQL bundle 内置 Python 查询套件目录（离线）
+_CODEQL_QLS_DIR: Path = (
+    WORKSPACE_ROOT / "codeql" / "codeql-bundle-win64" / "codeql" / "qlpacks"
+    / "codeql" / "python-queries" / "1.8.9" / "codeql-suites"
+)
+
+
+def _resolve_codeql_suite() -> Path:
+    """解析 CodeQL 查询套件：默认 python-code-scanning.qls，可用 OPENSOFT_CODEQL_SUITE 覆盖。
+
+    示例：OPENSOFT_CODEQL_SUITE=security-extended → python-security-extended.qls。
+
+    :return: 套件文件路径（找不到配置项时回落默认）。
+    """
+    default = _CODEQL_QLS_DIR / "python-code-scanning.qls"
+    name = os.environ.get("OPENSOFT_CODEQL_SUITE", "").strip()
+    if not name:
+        return default
+    p = Path(name)
+    if p.is_file():
+        return p
+    fname = name if name.endswith(".qls") else f"python-{name}.qls"
+    cand = _CODEQL_QLS_DIR / fname
+    return cand if cand.is_file() else default
 
 
 @dataclass
@@ -149,10 +292,8 @@ class ToolConfig:
 
     codeql_bin: Path = WORKSPACE_ROOT / "codeql" / "codeql-bundle-win64" / "codeql" / "codeql.exe"
     # 指向 bundle 内置离线 Python code-scanning 查询套件
-    codeql_query_suite: Path = (
-        WORKSPACE_ROOT / "codeql" / "codeql-bundle-win64" / "codeql" / "qlpacks"
-        / "codeql" / "python-queries" / "1.8.9" / "codeql-suites" / "python-code-scanning.qls"
-    )
+    # 可用 OPENSOFT_CODEQL_SUITE=security-extended / security-and-quality 等切换同为 bundle 内的套件
+    codeql_query_suite: Path = field(default_factory=lambda: _resolve_codeql_suite())
     codeql_database_dir: Path = WORKSPACE_ROOT / "output" / "codeql-db"   # 中间数据库目录
     codeql_config_path: Path = WORKSPACE_ROOT / "output" / "codeql-config.yml"  # 生成的 paths 配置
     codeql_timeout: int = 900

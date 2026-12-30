@@ -24,3 +24,8 @@ test/
 
 # 内部工作记录（研发过程/提交流程，不随仓库分发）
 docs/internal/
+
+# 本地密钥（.env 只在本机存在，绝不入库；模板见 .env.example）
+.env
+.env.*
+!.env.example

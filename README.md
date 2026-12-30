@@ -44,11 +44,32 @@ main.py  ── 主控流程（CLI 解析 + 流水线调度）
 
 ### 环境变量（LLM，可选；未配置时模块3 自动降级，静态结论独立成立）
 
+最简单的方式：复制 `.env.example` 为 `.env`（已在 `.gitignore` 中，**不会入库**），填入密钥，
+然后用 `OPENSOFT_LLM_PRESET` 一键切换供应商与模型：
+
+| 预设名 | 网关 | 模型 | 说明 |
+|---|---|---|---|
+| `glm-4.7-flash` | 智谱 BigModel · Anthropic 兼容 `https://open.bigmodel.cn/api/anthropic` | `glm-4.7-flash` | 免费；高并发时会返回过载错误（客户端自动退避重试） |
+| `qianfan` | 百度千帆 `https://qianfan.baidubce.com/v2` | `ernie-light-dt-1.0` | 免费；可用模型以 `/v2/models` 返回为准（如 `ernie-5.5-flash-preview`） |
+| `spark` | 讯飞星火 MaaS `https://maas-api.cn-huabei-1.xf-yun.com/v2` | `spark-x2.6-1.7b` | 免费；推理型模型（reasoning 占 token，建议 max_tokens ≥ 4096） |
+| `tokenhub-glm-5.4` | 腾讯云 TokenHub `https://tokenhub.tencentmaas.com/v1` | `glm-5.4` | 付费，效果最好（推理模型，建议 timeout≥120） |
+| `tokenhub-minimax-m3` | 腾讯云 TokenHub `https://tokenhub.tencentmaas.com/v1` | `minimax-m3` | 需在 TokenHub 控制台开通对应服务 |
+
 ```bash
-export OPENSOFT_LLM_PROVIDER=openai                       # 或 anthropic
-export OPENSOFT_LLM_API_BASE=https://api.example.com/v1    # OpenAI 兼容网关
+# .env 示例（密钥只放在本机 .env，不要写进代码或提交）
+OPENSOFT_LLM_PRESET=glm-4.7-flash
+OPENSOFT_KEY_ZHIPU=<智谱 API Key>          # glm-4.7-flash 预设使用
+OPENSOFT_KEY_QIANFAN=<千帆 API Key>         # qianfan 预设使用
+OPENSOFT_KEY_SPARK=<讯飞 APIPassword>       # spark 预设使用
+OPENSOFT_KEY_TOKENHUB=<TokenHub API Key>    # tokenhub-* 预设使用
+OPENSOFT_LLM_TIMEOUT=90                     # 单次请求超时秒数（默认 30）
+OPENSOFT_LLM_RETRIES=5                      # 重试次数（默认 3）
+
+# 也可不用预设，直接显式指定（显式变量优先级最高）：
+export OPENSOFT_LLM_PROVIDER=openai
+export OPENSOFT_LLM_API_BASE=https://api.example.com/v1
 export OPENSOFT_LLM_MODEL=<model-name>
-export OPENAI_API_KEY=<your-key>                           # 切勿提交/写入产物
+export OPENSOFT_LLM_API_KEY=<your-key>      # 也兼容 ANTHROPIC_API_KEY / OPENAI_API_KEY
 ```
 
 ## 安装

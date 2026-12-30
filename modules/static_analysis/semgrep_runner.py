@@ -73,6 +73,9 @@ class SemgrepRunner(AnalyzerBase):
         base_cmd: list[str] = [
             self.tool_cfg.semgrep_bin, "scan",
             "--json", "--no-git-ignore", "--metrics=off", "--no-rewrite-rule-ids",
+            # 2.0：让 taint 规则在 JSON 里输出 dataflow_trace（source→sink 路径），
+            # 这是给 LLM 的最强证据之一；不开启则该字段不存在。
+            "--dataflow-traces",
             *config_flags,
         ]
 

@@ -173,15 +173,35 @@ class Prefilter:
         return self._inside_string_literal(finding.file_path, line_no)
 
     def _inside_string_literal(self, file_path: str, line_no: int) -> bool:
-        """用 ast 判断 line_no 是否落在某字符串常量（含文档字符串）行区间内。"""
+        """用 ast 判断 line_no 是否落在**文档字符串/多行字符串**内部。
+
+        注意（2.0 修复）：旧实现把"该行上任意字符串常量"都算命中——单行字面量
+        （如 ``parseString(..., 'utf-8')``、``set_cookie('userid', ...)``）会把真实
+        代码行误判为"在字符串内"，导致告警被预过滤静默丢弃（pygoat 上误丢 10 条
+        含 xxe/path-injection 的真实告警）。现在只认两类：
+        1. 独立字符串语句（docstring / 模块级字符串）；
+        2. 跨多行的字符串常量（大段模板等）。
+
+        :param file_path: 源文件路径。
+        :param line_no: 命中行号。
+        :return: True 表示确实落在字符串字面量内部。
+        """
         tree = self._parse_ast(file_path)
         if tree is None:
             return False
         for node in ast.walk(tree):
-            # 字符串字面量可能出现在任何表达式里；直接检测 Constant(str)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                s, e = getattr(node, "lineno", 0), getattr(node, "end_lineno", 0)
-                if s and e and s <= line_no <= e:
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            s, e = getattr(node, "lineno", 0), getattr(node, "end_lineno", 0)
+            if not s or not e or not (s <= line_no <= e):
+                continue
+            if e > s:
+                return True          # 多行字符串常量
+        # 单行：仅当其是独立字符串语句（docstring）时才算
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) \
+                    and isinstance(node.value.value, str):
+                if getattr(node, "lineno", 0) <= line_no <= getattr(node, "end_lineno", 0):
                     return True
         return False
 

@@ -359,9 +359,13 @@ _st["_auth_user_hash"] = u.get_session_auth_hash()
 _st.create()
 
 # 同进程 WSGI 服务器
-from wsgiref.simple_server import make_server
+from wsgiref.simple_server import WSGIServer, WSGIRequestHandler
+from socketserver import ThreadingMixIn
 from django.core.handlers.wsgi import WSGIHandler
-_srv = make_server("127.0.0.1", 8000, WSGIHandler())
+class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True          # 视图若向本机自请求（127.0.0.1:8000）不会死锁
+_srv = _ThreadingWSGIServer(("127.0.0.1", 8000), WSGIRequestHandler)
+_srv.set_app(WSGIHandler())
 threading.Thread(target=_srv.serve_forever, daemon=True).start()
 time.sleep(1.0)
 
@@ -475,9 +479,13 @@ _st["_auth_user_backend"] = "django.contrib.auth.backends.ModelBackend"
 _st["_auth_user_hash"] = _u.get_session_auth_hash()
 _st.create()
 
-from wsgiref.simple_server import make_server
+from wsgiref.simple_server import WSGIServer, WSGIRequestHandler
+from socketserver import ThreadingMixIn
 from django.core.handlers.wsgi import WSGIHandler
-_srv = make_server("127.0.0.1", 8000, WSGIHandler())
+class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True          # 视图若向本机自请求（127.0.0.1:8000）不会死锁
+_srv = _ThreadingWSGIServer(("127.0.0.1", 8000), WSGIRequestHandler)
+_srv.set_app(WSGIHandler())
 threading.Thread(target=_srv.serve_forever, daemon=True).start()
 time.sleep(1.2)
 

@@ -65,7 +65,18 @@ class LLMClient:
         if cached is not None:
             logger.info("LLM 命中判定缓存：%s", cache_file.name)
             return cached
+        # token 预算记账（仅真实调用；缓存命中不计）
+        try:
+            from modules.llm_analysis.budget import get_budget
+            get_budget().charge_prompt(system_prompt, user_prompt)
+        except Exception:  # noqa: BLE001 - 记账失败不影响主流程
+            pass
         text: str = self.chat(system_prompt, user_prompt)
+        try:
+            from modules.llm_analysis.budget import get_budget
+            get_budget().charge_output(text)
+        except Exception:  # noqa: BLE001
+            pass
         parsed: dict[str, Any] = parse_json_object(text)
         self._cache_save(cache_file, parsed)
         return parsed
@@ -138,7 +149,13 @@ class LLMClient:
                 logger.warning("LLM 调用第 %d/%d 次失败：%s", attempt,
                                self.cfg.max_retries, exc)
                 if attempt < self.cfg.max_retries:
-                    time.sleep(min(2 ** attempt, 8))   # 指数退避
+                    delay = min(2 ** attempt, 8)       # 指数退避
+                    low_err = str(exc).lower()
+                    if any(k in low_err for k in ("overload", "1305", "访问量",
+                                                   "rate_limit", "1302", "速率", "429")):
+                        # 免费/共享模型的高并发时段会返回 overloaded/rate_limit：退避更久
+                        delay = min(5 * attempt, 30)
+                    time.sleep(delay)
         raise RuntimeError(f"LLM 调用失败（重试 {self.cfg.max_retries} 轮）：{last_err}")
 
     # ------------------------------------------------------------------
@@ -179,18 +196,30 @@ class LLMClient:
         }
         if self.cfg.json_mode:
             body["response_format"] = {"type": "json_object"}   # 强制 JSON mode
-        resp = requests.post(
-            url, json=body,
-            headers={"Authorization": f"Bearer {self.cfg.api_key}",
-                     "Content-Type": "application/json"},
-            timeout=self.cfg.request_timeout,             # 30s
-        )
+        effort: str = str(getattr(self.cfg, "reasoning_effort", "") or "")
+        if effort:
+            body["reasoning_effort"] = effort                   # 推理强度（low 更快）
+        _headers = {"Authorization": f"Bearer {self.cfg.api_key}",
+                    "Content-Type": "application/json"}
+        resp = requests.post(url, json=body, headers=_headers,
+                             timeout=self.cfg.request_timeout)
+        if resp.status_code == 400 and effort:
+            # 个别网关不认 reasoning_effort → 去掉再试一次
+            body.pop("reasoning_effort", None)
+            resp = requests.post(url, json=body, headers=_headers,
+                                 timeout=self.cfg.request_timeout)
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
         data = resp.json()
-        content: str = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+        choice0 = (data.get("choices") or [{}])[0] or {}
+        content: str = (choice0.get("message") or {}).get("content", "") or ""
         if not content:
-            raise RuntimeError("OpenAI 回复为空 content")
+            fin = choice0.get("finish_reason")
+            usage = data.get("usage") or {}
+            raise RuntimeError(
+                f"OpenAI 回复为空 content（finish_reason={fin}，"
+                f"completion_tokens={usage.get('completion_tokens')}，"
+                f"max_tokens={self.cfg.max_tokens}；推理模型可能把 token 花在 reasoning 上）")
         return content
 
     # ---- Anthropic 协议 ----
@@ -200,19 +229,37 @@ class LLMClient:
         Anthropic 无原生 json_object 模式，采用"只输出 JSON"指令 + 上层严格解析；
         温度/超时/重试参数统一生效。
         """
+        import inspect
+
         from anthropic import Anthropic
 
-        client = Anthropic(api_key=self.cfg.api_key,
-                           timeout=self.cfg.request_timeout)
+        # 支持自定义 Anthropic 兼容网关（如智谱 BigModel 的 /api/anthropic）：
+        # 旧实现未传 base_url，会固定打到官方 api.anthropic.com。
+        kwargs: dict[str, Any] = {
+            "api_key": self.cfg.api_key,
+            "timeout": self.cfg.request_timeout,
+            # 重试统一由本类 chat() 控制（含退避），避免 SDK 自带重试与上层重试叠加
+            "max_retries": 0,
+        }
+        if self.cfg.api_base:
+            kwargs["base_url"] = self.cfg.api_base
+        client = Anthropic(**kwargs)
         sys_prompt: str = messages[0]["content"] if messages and messages[0]["role"] == "system" else ""
         user_msgs = [m for m in messages if m["role"] == "user"]
-        resp = client.messages.create(
+        create = client.messages.create
+        body: dict[str, Any] = dict(
             model=self.cfg.model,
             system=sys_prompt,
             messages=user_msgs,
-            temperature=self.cfg.temperature,
             max_tokens=self.cfg.max_tokens,
         )
+        # anthropic SDK 1.4.x 起 create() 签名不再接受 temperature —— 按签名自适应：
+        # 老版本直接传；新版本走 extra_body 合并进请求体（网关侧照常生效）。
+        if "temperature" in inspect.signature(create).parameters:
+            body["temperature"] = self.cfg.temperature
+        else:
+            body["extra_body"] = {"temperature": self.cfg.temperature}
+        resp = create(**body)
         content = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
         if not content:
             raise RuntimeError("Anthropic 回复为空 content")
@@ -252,4 +299,13 @@ def parse_json_object(text: str) -> dict[str, Any]:
                 return obj
         except json.JSONDecodeError as exc:
             last_err = exc
+        # 兜底：JSON 后面还有多余文本/多个对象（"Extra data"）→ 用 raw_decode 取第一个对象
+        try:
+            idx = cand.find("{")
+            if idx != -1:
+                obj, _ = json.JSONDecoder().raw_decode(cand[idx:])
+                if isinstance(obj, dict):
+                    return obj
+        except json.JSONDecodeError:
+            pass
     raise RuntimeError(f"模型输出无法解析为 JSON 对象：{last_err}")

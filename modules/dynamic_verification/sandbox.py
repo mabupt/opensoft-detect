@@ -156,6 +156,16 @@ class DockerExecutor:
             return 0
         return n
 
+    @staticmethod
+    def _cleanup_copies(dirs: list[Path]) -> None:
+        """删除探针用过的保护性副本（容器结束后调用，避免占盘/并发冲突）。"""
+        import shutil
+        for d in dirs:
+            try:
+                shutil.rmtree(d, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _protected_copy(self, path: Path) -> Optional[Path]:
         """为被测工程做沙箱专用副本（隔离写入）。
 
@@ -164,16 +174,19 @@ class DockerExecutor:
         挂载宿主工程，跑一次动态就会把被测源码覆盖，污染语料并让后续运行退化。
         这里复制一份、以相同容器内路径覆盖挂载，探针的所有写入都落到副本。
 
+        **并发安全**：每次调用生成独立目录名（uuid 后缀），使多个候选可并行探测
+        （否则并行线程会互相 rmtree 同一个副本目录）。
+
         :param path: 宿主上的被测工程目录（须为绝对路径）。
         :return: 副本目录；失败返回 None（调用方回退为直接挂载）。
         """
         import hashlib
         import shutil
+        import uuid
         tag = hashlib.sha256(str(path).encode()).hexdigest()[:12]
-        dest = Path(self.cfg.volumes_mount_dir) / f"protect_{tag}"
+        dest = Path(self.cfg.volumes_mount_dir) / f"protect_{tag}_{uuid.uuid4().hex[:8]}"
         try:
-            if dest.exists():
-                shutil.rmtree(dest, ignore_errors=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(path, dest, ignore=shutil.ignore_patterns(
                 "__pycache__", "*.pyc", ".git", "node_modules", "venv", ".venv"))
         except Exception as exc:  # noqa: BLE001
@@ -218,6 +231,7 @@ class DockerExecutor:
         parts.append('python "' + in_script + '"')
         shell_cmd = " && ".join(parts)
         t0 = time.time()
+        created_copies: list[Path] = []
         try:
             import docker.types as dt
             mounts = [dt.Mount("/workspace", str(mount_root.resolve()), type="bind")]
@@ -240,10 +254,12 @@ class DockerExecutor:
                 if copy_dir is None:
                     # 隔离失败就不跑：探针可能真实利用"写文件"类漏洞，宁可不做动态验证，
                     # 也不能让写入落到宿主工程（曾把被测源码写成空文件的事故）。
+                    self._cleanup_copies(created_copies)
                     return SandboxResult(
                         success=False,
                         stderr=f"保护性副本创建失败，放弃本次探针（避免污染宿主工程）：{pr}",
                         runtime_seconds=time.time() - t0)
+                created_copies.append(copy_dir)
                 mounts.append(dt.Mount(cont_target, str(copy_dir), type="bind"))
             container = self._client.containers.run(
                 img,
@@ -301,6 +317,7 @@ class DockerExecutor:
                     removed = True
                 except Exception:  # noqa: BLE001
                     pass
+            self._cleanup_copies(created_copies)   # 探针结束即清理保护性副本
             text = (logs or b"").decode("utf-8", "replace")
             if timed_out:
                 return SandboxResult(
@@ -311,6 +328,7 @@ class DockerExecutor:
                                  stdout=text, stderr="",
                                  runtime_seconds=time.time() - t0)
         except Exception as exc:  # noqa: BLE001
+            self._cleanup_copies(created_copies)
             return SandboxResult(success=False, stderr=str(exc),
                                  runtime_seconds=time.time() - t0)
 

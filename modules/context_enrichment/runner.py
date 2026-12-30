@@ -17,17 +17,22 @@ Qdrant 不可达时步骤 3/4 整体降级（打一次 warning），切片与路
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
 from config import Config
-from models import Finding, RouteInfo
+from models import Finding, RouteInfo, ToolName
 from modules.context_enrichment.ast_extractor import RouteExtractor
 from modules.context_enrichment.slicer import build_context_for_finding
 from modules.context_enrichment.vector_store import QdrantVectorStore
 
 logger = logging.getLogger("opensoft_detect.context_enrichment")
+
+#: 依赖使用点扫描时的 import 行匹配（from X import / import X）
+_IMPORT_FROM_RE = re.compile(r"^\s*from\s+(?P<mod>[\w\.]+)\s+import\b")
+_IMPORT_RE = re.compile(r"^\s*import\s+(?P<mods>[\w\.\s,]+)")
 
 
 def run(findings_path: Path, manifest_path: Path, config: Config) -> Path:
@@ -58,13 +63,34 @@ def run(findings_path: Path, manifest_path: Path, config: Config) -> Path:
     enriched: list[Finding] = []
     vector_ok: bool = store is not None   # 向量检索可用性（嵌入失败后整体降级，不再逐条报错）
     roots: list[Path] = [config.target] if config.target else []
+
+    # 2.0：同文件告警索引（让每条 Finding 知道自己同文件还有哪些告警）
+    by_file: dict[str, list[Finding]] = {}
+    for f in findings:
+        by_file.setdefault(f.file_path, []).append(f)
+    # 2.0：依赖 import 索引（仅当存在 pip_audit Finding 时构建；一次性扫目标工程）
+    import_index: Optional[dict[str, list[dict[str, Any]]]] = None
+    if any(f.tool == ToolName.PIP_AUDIT for f in findings):
+        try:
+            import_index = _build_import_index(Path(config.target))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("依赖使用点索引构建失败（跳过）：%s", exc)
+            import_index = None
+
     for finding in findings:
         finding.metadata.setdefault("enrichment", {})
         _enrich_code_context(finding, search_roots=roots)
         _enrich_routes(finding, route_extractor, route_cache)
+        _enrich_taint_summary(finding)
+        _enrich_guards(finding)
+        _enrich_same_file(finding, by_file)
+        if import_index is not None and finding.tool == ToolName.PIP_AUDIT:
+            _enrich_dependency_usage(finding, import_index)
         if store is not None:
             _enrich_cwe(finding, cwe_map)
-            if vector_ok:
+            # 依赖漏洞（pip_audit）在模块3 走事实性直判、不送 LLM，无需向量检索：
+            # pygoat 上 387 条依赖 × 嵌入+检索曾占模块2 绝大部分耗时（~24s）。
+            if vector_ok and finding.tool != ToolName.PIP_AUDIT:
                 try:
                     _enrich_vector_hits(finding, store, config)
                 except Exception as exc:  # noqa: BLE001
@@ -120,6 +146,137 @@ def _enrich_routes(finding: Finding,
         f"{'|'.join(r.http_methods)} {r.path} -> {r.handler_function}"
         for r in routes
     ]
+
+
+def _enrich_taint_summary(finding: Finding) -> None:
+    """把引擎给出的污点路径渲染为可读文本（写入 ``metadata.taint_summary``）。
+
+    CodeQL ``codeFlows`` / Semgrep ``dataflow_trace`` 在解析层写入
+    ``Finding.taint_flow``；这里转成
+    ``[source] a.py:12 (request.args.get) → [propagator] b.py:8 → [sink] c.py:40``。
+    无路径时保留一行 sink 位置，让 LLM 明确知道"引擎没有给出路径证据"。
+
+    :param finding: 已富化的 Finding。
+    """
+    if finding.tool not in (ToolName.CODEQL, ToolName.SEMGREP):
+        return
+    steps = finding.taint_flow or []
+    if steps:
+        parts: list[str] = []
+        for s in steps[:8]:
+            loc = s.location
+            name = Path(loc.file_path).name if loc and loc.file_path else "?"
+            line = loc.start_line if loc else 0
+            snip = " ".join((getattr(loc, "snippet", "") or "").split())[:120]
+            desc = " ".join((s.description or s.variable or "").split())[:80]
+            txt = f"[{s.node_type}] {name}:{line}"
+            if snip:
+                txt += f" `{snip}`"
+            if desc:
+                txt += f" ({desc})"
+            parts.append(txt)
+        text = " → ".join(parts)
+        if len(steps) > 8:
+            text += f" …(共 {len(steps)} 步)"
+        finding.metadata["taint_summary"] = text
+        return
+    if finding.location:
+        name = Path(finding.file_path).name if finding.file_path else "?"
+        finding.metadata["taint_summary"] = (
+            f"(引擎未给出污点路径) sink {name}:{finding.location.start_line}")
+
+
+def _enrich_guards(finding: Finding) -> None:
+    """把切片中命中的守卫/消毒函数名写入 ``metadata.guards``（供 prompt 显式展示）。"""
+    ctx_text: str = (finding.metadata.get("code_context") or {}).get("text") or ""
+    if not ctx_text:
+        return
+    try:
+        from modules.llm_analysis.fp_judge import detect_guard_in_context
+        guards = detect_guard_in_context(ctx_text)
+    except Exception:  # noqa: BLE001 - 守卫识别失败不影响富化
+        return
+    if guards:
+        finding.metadata["guards"] = guards
+
+
+def _enrich_same_file(finding: Finding, by_file: dict[str, list[Finding]]) -> None:
+    """记录同文件其它告警（让 LLM 知道这不是孤立一条，避免重复切片/误判上下文）。"""
+    peers = [p for p in by_file.get(finding.file_path, []) if p.id != finding.id]
+    if not peers:
+        return
+    finding.metadata["same_file_findings"] = [
+        {"tool": p.tool.value, "rule_id": p.rule_id,
+         "line": p.location.start_line if p.location else 0,
+         "category": p.category}
+        for p in peers[:10]
+    ]
+    if len(peers) > 10:
+        finding.metadata["same_file_total"] = len(peers)
+
+
+def _build_import_index(root: Path, limit_files: int = 2000) -> dict[str, list[dict[str, Any]]]:
+    """扫描目标工程，建立"顶层模块名 -> [{file, line}]"的 import 索引。
+
+    :param root: 被测工程根目录。
+    :param limit_files: 最多扫描的 .py 文件数（防止大工程拖慢准备阶段）。
+    :return: 索引字典（每个模块最多保留 50 条使用点）。
+    """
+    index: dict[str, list[dict[str, Any]]] = {}
+    if not root or not Path(root).is_dir():
+        return index
+    skip = {"venv", ".venv", "node_modules", "__pycache__", ".git", "site-packages"}
+    scanned = 0
+    try:
+        files = list(Path(root).rglob("*.py"))
+    except OSError:
+        return index
+    for p in files:
+        if any(seg in skip for seg in p.parts):
+            continue
+        scanned += 1
+        if scanned > limit_files:
+            break
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            mods: list[str] = []
+            m_from = _IMPORT_FROM_RE.match(line)
+            if m_from:
+                mods.append(m_from.group("mod").split(".")[0])
+            else:
+                m_imp = _IMPORT_RE.match(line)
+                if m_imp:
+                    for part in m_imp.group("mods").split(","):
+                        mod = part.strip().split(" ")[0].split(".")[0]
+                        if mod:
+                            mods.append(mod)
+            for mod in mods:
+                if mod and len(index.get(mod, [])) < 50:
+                    index.setdefault(mod, []).append({"file": str(p), "line": i})
+    return index
+
+
+def _enrich_dependency_usage(finding: Finding,
+                             index: dict[str, list[dict[str, Any]]]) -> None:
+    """pip-audit 依赖漏洞：定位该依赖在项目中的实际使用点（可达性线索）。"""
+    name = str(finding.metadata.get("package") or "")
+    if not name:
+        return
+    low = name.lower()
+    keys = {low, low.replace("-", "_"), low.replace("-", "_").replace(".", "_")}
+    hits: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    for k in keys:
+        for h in index.get(k, []):
+            key = (h["file"], h["line"])
+            if key not in seen:
+                seen.add(key)
+                hits.append(h)
+    finding.metadata["usage_sites"] = hits[:10]
+    finding.metadata["usage_site_total"] = len(hits)
 
 
 def _enrich_cwe(finding: Finding, cwe_map: dict[str, str]) -> None:

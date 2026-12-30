@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from config import Config
@@ -35,7 +36,7 @@ from modules.llm_analysis.knowledge_base import VulnerabilityKB
 logger = logging.getLogger("opensoft_detect.llm_analysis.judge")
 
 #: Prompt 版本号（嵌入 prompt 便于追踪与迭代）
-PROMPT_VERSION: str = "1.4"
+PROMPT_VERSION: str = "1.7"
 
 #: Few-shot 双例（真实案例）：一个真漏洞 + 一个"有守卫的误报"，
 #: 让模型对"跨文件守卫"这种静态易误报的情形有一致判据（可用 use_few_shot=False 关闭做 A/B）。
@@ -140,7 +141,9 @@ class FalsePositiveJudge:
                 references=[str(r) for r in (fix.get("references") or [])])
         finding.metadata["llm"] = {"prompt_version": PROMPT_VERSION,
                                    "judged_at": datetime.now().isoformat(timespec="seconds"),
-                                   "fp_factors": list(response.get("fp_factors") or [])}
+                                   "fp_factors": list(response.get("fp_factors") or []),
+                                   "checked": response.get("checked") if isinstance(
+                                       response.get("checked"), dict) else {}}
 
         # 3.5) 确定性守卫后过滤：切片里若出现针对输入的校验/消毒调用，
         #      即便 LLM 判 TP 也降级为"待复核"（治自定义消毒函数导致的 FP，
@@ -182,16 +185,34 @@ class FalsePositiveJudge:
             '  "verdict": "true_positive" | "false_positive" | "uncertain",\n'
             '  "confidence": "high" | "medium" | "low",\n'
             '  "fp_factors": ["若可能为误报，在此逐条列出理由（如：已有参数化/路径校验/不可达）"],\n'
+            '  "checked": {                                     // 逐项自检（yes/no/unknown）\n'
+            '    "input_controlled": "yes|no|unknown",          // 该 sink 参数是否来自外部可控输入\n'
+            '    "sanitized": "yes|no|unknown",                 // 是否存在有效消毒/校验（需读函数体确认语义）\n'
+            '    "reachable": "yes|no|unknown",                 // 路由/入口是否可达\n'
+            '    "constant_or_config": "yes|no|unknown",        // 是否常量/配置而非用户输入\n'
+            '    "test_or_example": "yes|no|unknown",           // 是否测试/示例/文档代码\n'
+            '    "corroborated": "yes|no|unknown"               // 是否多引擎印证\n'
+            '  },\n'
             '  "reason": "简要中文推理",\n'
             '  "cwe_ids": ["CWE-xxx"],\n'
             '  "fix": {"summary": "修复思路", "diff": "可应用补丁(unified diff)", "references": []}\n'
             "}\n"
+            "先按 checked 清单逐项核对（这是常见误报原因的固定检查单），再给 verdict；"
+            "input_controlled=no 或 sanitized=yes ⇒ 倾向 false_positive。\n"
             "判定要点：外部输入确实流向危险函数且无消毒 => true_positive；"
             "存在消毒/参数化/不可达 => false_positive；证据不足 => uncertain。\n"
             "特别注意：切片中可能包含**跨文件被调函数**（如 is_path_inside / sanitize / "
             "validate / escape / normalize / resolve 后的边界校验）。请先找出所有"
             "针对该输入的校验或消毒调用；若已有有效防护（例如路径包含性校验、参数化查询、"
-            "白名单），应判 false_positive。"
+            "白名单），应判 false_positive。\n"
+            "关于新增证据段：\n"
+            "- 「污点路径」是静态引擎给出的 source→sink 传播链：路径完整且中间没有 sanitizer "
+            "时倾向 true_positive；路径中出现 sanitizer/校验时倾向 false_positive；\n"
+            "- 「多引擎证据」表示同一漏洞位被多个引擎检出——可据此提高置信度，但**不能替代代码证据**"
+            "（仍需自行确认输入是否可控、是否被消毒）；\n"
+            "- 「守卫/消毒命中」是切片中识别到的校验函数名，应逐一确认是否对本次输入生效；\n"
+            "- 「依赖使用位置」列出该组件在项目中的 import 位置：完全未被使用时，该依赖漏洞的"
+            "实际影响应相应降低（写入 fp_factors 或 reason）。"
             + (f"\n\n{FEW_SHOT_EXAMPLES}" if self.use_few_shot else "")
         )
 
@@ -213,19 +234,72 @@ class FalsePositiveJudge:
         prior_text: str = VulnerabilityKB.prior_to_prompt(prior_hits)
         sink_line: str = f"{finding.file_path}:{finding.location.start_line}" \
             if finding.location else finding.file_path
+        # 2.0：CodeQL 规则精度/安全评分（0-10）与 relatedLocations（其它相关位置）
+        precision: str = str(finding.metadata.get("precision") or "")
+        sec_sev = finding.metadata.get("security_severity")
+        rel_locs: list = finding.metadata.get("related_locations") or []
+        rel_text: str = "\n".join(
+            f"- {Path(str(r.get('file') or '')).name}:{r.get('line')}"
+            + (f" `{str(r.get('snippet') or '')[:100]}`" if r.get("snippet") else "")
+            + (f" — {str(r.get('message') or '')[:80]}" if r.get("message") else "")
+            for r in rel_locs[:8])
+
+        # ---- 2.0 新增证据段（均为"有才显示"）----
+        taint_text: str = str(finding.metadata.get("taint_summary") or "").strip()
+        corr: list = finding.metadata.get("corroboration") or []
+        guards: list = finding.metadata.get("guards") or []
+        same_file: list = finding.metadata.get("same_file_findings") or []
+        usage_sites: list = finding.metadata.get("usage_sites") or []
+        usage_total = finding.metadata.get("usage_site_total")
+
+        corr_text: str = "\n".join(
+            f"- {c.get('tool')} · {c.get('rule_id')} · {c.get('severity')}"
+            + (f" · line {c.get('line')}" if c.get("line") else "")
+            for c in corr)
+        guards_text: str = ", ".join(str(g) for g in guards)
+        same_text: str = "\n".join(
+            f"- {s.get('tool')} · {s.get('rule_id')} · line {s.get('line')}"
+            for s in same_file)
+        usage_text: str = ""
+        if usage_sites or usage_total is not None:
+            n_usage = usage_total if usage_total is not None else len(usage_sites)
+            if n_usage:
+                usage_text = (f"该组件在项目中被 import {n_usage} 处（前 {len(usage_sites)} 处）：\n"
+                              + "\n".join(f"- {Path(str(u.get('file'))).name}:{u.get('line')}"
+                                          for u in usage_sites))
+            else:
+                usage_text = "该项目中未发现该组件的 import 使用点（实际影响范围可能有限）。"
+
+        extra_sections: str = ""
+        if taint_text:
+            extra_sections += f"\n## 污点路径（引擎给出）\n{taint_text}\n"
+        if len(corr) > 1:
+            extra_sections += f"\n## 多引擎证据（同一漏洞位被以下引擎检出）\n{corr_text}\n"
+        if rel_text:
+            extra_sections += f"\n## 相关位置（CodeQL relatedLocations）\n{rel_text}\n"
+        if guards_text:
+            extra_sections += f"\n## 守卫/消毒命中（切片中识别到的校验函数）\n{guards_text}\n"
+        if same_text:
+            extra_sections += f"\n## 同文件其它告警\n{same_text}\n"
+        if usage_text:
+            extra_sections += f"\n## 依赖使用位置（pip_audit）\n{usage_text}\n"
 
         return (
             f"## 告警基本信息\n"
             f"- finding_id: {finding.id}\n"
             f"- 规则: {finding.rule_id} ({finding.rule_name or 'n/a'})\n"
             f"- 严重程度: {finding.severity.value} | 命中位置: {sink_line}\n"
-            f"- 告警描述: {finding.message}\n"
+            + (f"- 规则精度: {precision}"
+               + (f" | 安全评分(CodeQL security-severity): {sec_sev}" if sec_sev is not None else "")
+               + "\n" if precision or sec_sev is not None else "")
+            + f"- 告警描述: {finding.message}\n"
             f"- 相关 CWE: {', '.join(finding.cwe_ids) or '(无)'}\n\n"
             f"## CWE 官方描述\n{cwe_desc_text}\n\n"
             f"## 路由可达性（若命中文件有路由）\n"
             f"{chr(10).join(route_sum) if route_sum else '(该文件未识别到路由)'}\n\n"
             f"## 知识库语义命中（供交叉验证）\n{vector_text}\n\n"
-            f"## 代码上下文（切片）\n"
+            + extra_sections
+            + f"## 代码上下文（切片）\n"
             f"```python\n{ctx.get('text') or '(未获取到代码上下文)'}\n```\n"
             + (f"\n## {prior_text}\n" if prior_text else "")
             + "\n请据此给出你的研判 JSON。"

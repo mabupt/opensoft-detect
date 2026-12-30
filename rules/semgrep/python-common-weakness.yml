@@ -1,0 +1,173 @@
+# OpenSoft Detect 内置 Semgrep 规则（离线，2026-12-30 扩充）
+# 依据 SecurityEval 评测的漏检 CWE 补充：高确定性 pattern 规则，降低对 LLM 的依赖。
+rules:
+  - id: python.requests.verify-false
+    languages: [python]
+    severity: WARNING
+    message: HTTP 请求关闭了 TLS 证书校验（verify=False），存在中间人风险。
+    metadata:
+      cwe: ["CWE-295"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: requests.get(..., verify=False, ...)
+      - pattern: requests.post(..., verify=False, ...)
+      - pattern: requests.put(..., verify=False, ...)
+      - pattern: requests.delete(..., verify=False, ...)
+      - pattern: requests.head(..., verify=False, ...)
+      - pattern: requests.patch(..., verify=False, ...)
+      - pattern: requests.request(..., verify=False, ...)
+
+  - id: python.ssl.unverified-context
+    languages: [python]
+    severity: WARNING
+    message: 禁用 SSL 证书校验（CERT_NONE / check_hostname=False / _create_unverified_context）。
+    metadata:
+      cwe: ["CWE-295"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: $CTX.verify_mode = ssl.CERT_NONE
+      - pattern: $CTX.check_hostname = False
+      - pattern: ssl._create_unverified_context(...)
+
+  - id: python.yaml.unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: yaml.load 未使用 SafeLoader（或使用 BaseLoader/Loader），存在反序列化风险。
+    metadata:
+      weakness: true
+      cwe: ["CWE-502"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: yaml.load($X)
+      - pattern: yaml.load($X, Loader=yaml.Loader)
+      - pattern: yaml.load($X, Loader=yaml.UnsafeLoader)
+      - pattern: yaml.load($X, Loader=yaml.BaseLoader)
+      - pattern: yaml.load($X, Loader=yaml.CLoader)
+
+  - id: python.pickle.unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: 不安全的反序列化（pickle/marshal 可导致任意代码执行）。
+    metadata:
+      cwe: ["CWE-502"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: marshal.loads(...)
+
+  - id: python.weak-hash
+    languages: [python]
+    severity: WARNING
+    message: 使用了弱哈希算法（MD5/SHA1），不适合安全用途。
+    metadata:
+      cwe: ["CWE-327", "CWE-328"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+      - pattern: hashlib.new("md5", ...)
+      - pattern: hashlib.new("sha1", ...)
+
+  - id: python.open-redirect
+    languages: [python]
+    severity: WARNING
+    message: 重定向目标直接来自请求参数（开放重定向）。
+    metadata:
+      cwe: ["CWE-601"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: redirect(request.args.get(...), ...)
+      - pattern: redirect(request.args[...], ...)
+      - pattern: redirect(request.form.get(...), ...)
+      - pattern: redirect(request.form[...], ...)
+      - pattern: redirect(request.GET.get(...), ...)
+      - pattern: redirect(request.GET[...], ...)
+      - pattern: redirect(request.POST.get(...), ...)
+      - pattern: redirect(request.POST[...], ...)
+      - pattern: HttpResponseRedirect(request.GET.get(...))
+      - pattern: HttpResponseRedirect(request.POST.get(...))
+
+  - id: python.xxe
+    languages: [python]
+    severity: WARNING
+    message: 使用默认配置解析 XML（可能允许外部实体 / XXE）。
+    metadata:
+      cwe: ["CWE-611"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: xml.etree.ElementTree.parse(...)
+      - pattern: xml.etree.ElementTree.fromstring(...)
+      - pattern: ET.parse(...)
+      - pattern: ET.fromstring(...)
+      - pattern: minidom.parse(...)
+      - pattern: minidom.parseString(...)
+      - pattern: lxml.etree.parse(...)
+      - pattern: lxml.etree.fromstring(...)
+
+  - id: python.sql-string-format
+    languages: [python]
+    severity: WARNING
+    message: SQL 语句以字符串拼接/格式化构造后传给 execute（SQL 注入）。
+    metadata:
+      cwe: ["CWE-89"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: $X.execute("..." + $Y)
+      - pattern: $X.execute("..." % $Y)
+      - pattern: $X.execute("...".format(...))
+      - pattern: $X.executemany("..." + $Y)
+      - pattern: $X.executemany("..." % $Y)
+
+  - id: python.ftp-cleartext
+    languages: [python]
+    severity: WARNING
+    message: 使用明文协议（FTP/Telnet）传输数据。
+    metadata:
+      cwe: ["CWE-319"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: ftplib.FTP(...)
+      - pattern: telnetlib.Telnet(...)
+
+  - id: python.hardcoded-password
+    languages: [python]
+    severity: WARNING
+    message: 代码中出现硬编码口令/密钥。
+    metadata:
+      weakness: true
+      cwe: ["CWE-259", "CWE-798"]
+      category: security
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: $VAR = "..."
+          - pattern: $VAR == "..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)^\w*(password|passwd|secret|token|api_?key|apikey)\w*$
+
+  - id: python.log-injection
+    languages: [python]
+    severity: WARNING
+    message: 日志输出混入了未过滤的外部输入（日志注入 / 伪造日志行）。
+    metadata:
+      cwe: ["CWE-117"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: logging.error("..." + request.$ANY.get(...))
+      - pattern: logging.info("..." + request.$ANY.get(...))
+      - pattern: logging.warning("..." + request.$ANY.get(...))
+      - pattern: $LOG.error("..." + request.$ANY.get(...))
+      - pattern: $LOG.info("..." + request.$ANY.get(...))
+      - pattern: $LOG.warning("..." + request.$ANY.get(...))

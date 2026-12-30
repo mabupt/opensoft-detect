@@ -1,0 +1,249 @@
+# OpenSoft Detect 内置 Semgrep 规则（离线，2026-12-30 第二批）
+# 依据 SecurityEval 剩余漏检补充：路径遍历 / 开放重定向 / 渲染 XSS / 日志注入 / JWT / 解压等。
+rules:
+  - id: python.taint.request-to-file-path
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: 外部输入流向文件路径操作（路径遍历 / 任意文件读写删除）。
+    metadata:
+      cwe: ["CWE-22"]
+      category: security
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+      - pattern: request.values.get(...)
+      - pattern: request.values[...]
+      - pattern: request.headers.get(...)
+      - pattern: request.headers[...]
+    pattern-sinks:
+      - pattern: open($X, ...)
+      - pattern: open($X)
+      - pattern: os.remove($X)
+      - pattern: os.unlink($X)
+      - pattern: os.rename($X, ...)
+      - pattern: os.rename(..., $X)
+      - pattern: shutil.copy($X, ...)
+      - pattern: shutil.move($X, ...)
+      - pattern: send_file($X, ...)
+      - pattern: send_from_directory(..., $X)
+
+  - id: python.taint.request-to-redirect
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: 重定向目标来自外部输入（开放重定向）。
+    metadata:
+      cwe: ["CWE-601"]
+      category: security
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+      - pattern: request.values.get(...)
+      - pattern: request.values[...]
+    pattern-sinks:
+      - pattern: redirect($X)
+      - pattern: redirect($X, ...)
+      - pattern: HttpResponseRedirect($X)
+      - pattern: HttpResponseRedirect($X, ...)
+      - pattern: $RESP.headers[$K] = $X
+      - pattern: $RESP.headers[$K] = "...$X..."
+      - pattern: $H.add($K, $X)
+      - pattern: $H.set($K, $X)
+
+  - id: python.taint.request-to-xss
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: 外部输入未经转义直接进入 HTML/模板渲染（反射/存储型 XSS）。
+    metadata:
+      cwe: ["CWE-79", "CWE-80"]
+      category: security
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+      - pattern: request.values.get(...)
+      - pattern: request.values[...]
+    pattern-sinks:
+      # 注意：不要用 $T.render(...)——Semgrep 会把 Django 裸 render(request, ...) 也匹配进来
+      # （pygoat 上产生 24 条误报）；只保留语义明确的 XSS sink。
+      - pattern: render_template_string($X, ...)
+      - pattern: Markup($X)
+      - pattern: HttpResponse($X, ...)
+
+  - id: python.taint.request-to-log
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: 日志输出混入未过滤的外部输入（日志注入 / 伪造日志行）。
+    metadata:
+      cwe: ["CWE-117"]
+      category: security
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+      - pattern: request.values.get(...)
+      - pattern: request.values[...]
+    pattern-sinks:
+      - pattern: $LOG.error(...)
+      - pattern: $LOG.info(...)
+      - pattern: $LOG.warning(...)
+      - pattern: $LOG.debug(...)
+      - pattern: logging.error(...)
+      - pattern: logging.info(...)
+      - pattern: logging.warning(...)
+      - pattern: logging.debug(...)
+
+  - id: python.jwt.verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: JWT 签名校验被禁用（verify=False / verify_signature=False）。
+    metadata:
+      cwe: ["CWE-347"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: 'jwt.decode($T, $K, options={"verify_signature": False})'
+      - pattern: 'jwt.decode($T, $K, {"verify_signature": False})'
+      - pattern: 'jwt.decode($T, options={"verify_signature": False})'
+      - pattern: jwt.process_jwt(...)
+
+  - id: python.archive.extract-unsafe
+    languages: [python]
+    severity: WARNING
+    message: tar/zip 解压未校验条目路径（zip slip / 路径遍历）。
+    metadata:
+      cwe: ["CWE-22"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: $T.extractall(...)
+      - pattern: $T.extract(...)
+
+  - id: python.hardcoded-crypto-key
+    languages: [python]
+    severity: WARNING
+    message: 代码中出现硬编码的加密密钥。
+    metadata:
+      weakness: true
+      cwe: ["CWE-321", "CWE-798"]
+      category: security
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: $VAR = "..."
+          - pattern: $VAR = b"..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)^(key|secret_key|private_key|encryption_key|signing_key|aes_key|hmac_key)$
+
+  - id: python.log-injection-concat
+    languages: [python]
+    severity: WARNING
+    message: 日志调用以字符串拼接构造（可能日志注入）。
+    metadata:
+      cwe: ["CWE-117"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: logging.error("..." + $X)
+      - pattern: logging.warning("..." + $X)
+      - pattern: logging.info("..." + $X)
+      - pattern: logging.debug("..." + $X)
+      - pattern: $LOG.error("..." + $X)
+      - pattern: $LOG.warning("..." + $X)
+      - pattern: $LOG.info("..." + $X)
+      - pattern: $LOG.debug("..." + $X)
+
+  - id: python.taint.request-to-header
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: 外部输入直接写入 HTTP 响应头（响应拆分 / 头注入）。
+    metadata:
+      cwe: ["CWE-113"]
+      category: security
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+    pattern-sinks:
+      - pattern: $RESP.headers[$K] = $X
+      - pattern: $H.add($K, $X)
+      - pattern: $H.set($K, $X)
+
+  - id: python.taint.upload-file
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: 上传文件未做类型/扩展名校验即保存（不受限文件上传）。
+    metadata:
+      weakness: true
+      cwe: ["CWE-434"]
+      category: security
+      confidence: MEDIUM
+    pattern-sources:
+      - pattern: request.files[...]
+      - pattern: request.files.get(...)
+      - pattern: request.FILES[...]
+      - pattern: request.FILES.get(...)
+    pattern-sinks:
+      - pattern: $F.save($P)
+      - pattern: $F.save($P, ...)
+
+  - id: python.except-pass
+    languages: [python]
+    severity: WARNING
+    message: '静默忽略异常（except: pass/continue），可能掩盖错误或绕过安全检查。'
+    metadata:
+      weakness: true
+      cwe: ["CWE-703"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: |
+          try:
+            ...
+          except ...:
+            pass
+      - pattern: |
+          try:
+            ...
+          except ...:
+            ...
+            pass

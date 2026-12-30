@@ -22,9 +22,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from config import Config
 from models import (ConfidenceLevel, Finding, Location, Severity, ToolName,
@@ -40,6 +42,9 @@ _DB_HINTS: tuple[str, ...] = ("sql-", "sqlite", "sqli", "nosql", "database")
 
 #: 探针 canary 令牌（与 entry_driver 模板里的常量保持一致）
 _CANARY: str = "__OSD_CANARY_7f3a__"
+
+#: 动态验证侧 LLM 端点熔断标志（一次调用失败后本轮不再重复调用，避免逐候选重试放大耗时）
+_LLM_DOWN: bool = False
 
 #: 策略类别 -> 该类别 Finding 的特征（规则/消息/CWE 子串，用于相关性闸门）
 _POLICY_RELEVANCE: dict[str, tuple[str, ...]] = {
@@ -118,10 +123,11 @@ def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
     :param config: 全局配置。
     :return: 参数覆盖表。
     """
+    global _LLM_DOWN
     try:
-        from modules.llm_analysis.client import LLMClient
-        client = LLMClient(config.llm)
-        if not client.is_available():
+        from modules.llm_analysis.roles import get_role_client
+        client = get_role_client("poc_writer", config.llm)
+        if _LLM_DOWN or not client.is_available():
             return {}
         ctx: dict = finding.metadata.get("code_context") or {}
         code: str = (ctx.get("text") or "")[:3000]
@@ -149,7 +155,8 @@ def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
             params[str(k)] = val
         return params
     except Exception as exc:  # noqa: BLE001 - LLM 失败回退 AST 通配
-        logger.warning("LLM 参数规划失败，回退 AST 通配：%s", exc)
+        _LLM_DOWN = True
+        logger.warning("LLM 参数规划失败，回退 AST 通配（本轮后续不再调用 LLM）：%s", exc)
         return {}
 
 
@@ -184,6 +191,8 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
     :param config: 全局配置。
     :return: dynamic_findings.json 绝对路径。
     """
+    global _LLM_DOWN
+    _LLM_DOWN = False          # 每次运行重置 LLM 熔断状态
     findings: list[Finding] = _load_findings(verified_path)
     manifest: dict[str, Any] = _load_manifest(manifest_path)
     logger.info("载入 %d 条 Finding 进入动态验证。", len(findings))
@@ -214,8 +223,8 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
     logger.info("部署计划 kind=%s | docker=%s | image=%s | attempt=%s | reason=%s",
                 plan["kind"], docker_ok, image_ok, attempt, plan["reason"])
 
-    from modules.llm_analysis.client import LLMClient
-    poc = PocGenerator(LLMClient(config.llm))
+    from modules.llm_analysis.roles import get_role_client
+    poc = PocGenerator(get_role_client("poc_writer", config.llm))
     driver = EntryDriver()
     scratch: Path = config.paths.output_dir / ".probe_tmp"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -223,10 +232,73 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
     candidates: list[Finding] = select_candidates(findings)
     logger.info("候选 Finding：%d / %d", len(candidates), len(findings))
 
+    # 并发度：每个候选使用独立容器与独立副本目录，可并行；docker SDK 的 client 无线程锁，
+    # 故每个工作线程使用自己的 DockerExecutor（线程局部）。
+    try:
+        dyn_concurrency: int = max(1, int(os.environ.get("OPENSOFT_DYNAMIC_CONCURRENCY") or 3))
+    except ValueError:
+        dyn_concurrency = 3
+    http_mode: bool = bool(getattr(config, "dynamic_http", True))
+
+    # 并发预计算：入口探测 + LLM 参数规划（串行时每个候选 1 次 LLM 调用，是动态阶段主要耗时）
+    prep: dict[str, tuple[Optional[dict[str, Any]], Optional[dict[str, str]]]] = {}
+    if attempt and docker_ok and image_ok and len(candidates) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _prep(f: Finding) -> tuple[str, dict[str, Any], dict[str, str]]:
+            try:
+                entry = driver.detect(f)
+            except Exception:  # noqa: BLE001
+                entry = {"kind": "unsupported"}
+            params: dict[str, str] = {}
+            kind: str = str(entry.get("kind", ""))
+            if kind == "fastapi" or (kind == "django" and http_mode):
+                params = _llm_request_params(f, config)
+            return f.id, entry, params
+
+        with ThreadPoolExecutor(max_workers=dyn_concurrency) as ex:
+            for fid, entry, params in ex.map(_prep, candidates):
+                prep[fid] = (entry, params)
+        logger.info("并发预计算完成：%d 个候选（并发度 %d）", len(prep), dyn_concurrency)
+
+    _tls = threading.local()
+
+    def _executor_for_thread() -> DockerExecutor:
+        """线程局部 DockerExecutor（docker SDK client 非线程安全）。"""
+        ex = getattr(_tls, "executor", None)
+        if ex is None:
+            ex = DockerExecutor(config.docker)
+            ex.available()
+            _tls.executor = ex
+        return ex
+
+    def _run_one(finding: Finding) -> dict[str, Any]:
+        entry, params = prep.get(finding.id, (None, None))
+        exec_ = _executor_for_thread() if dyn_concurrency > 1 else executor
+        return _handle_one(finding, exec_, docker_ok, image_ok, plan, poc,
+                           manifest, attempt, driver, scratch, config,
+                           pre_entry=entry, pre_params=params)
+
+    if dyn_concurrency > 1 and len(candidates) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=dyn_concurrency) as ex:
+            results = list(ex.map(_run_one, candidates))
+    else:
+        results = [_run_one(c) for c in candidates]
+
+    # ---- 动态验证反馈闭环：retry_poc / 探针报错 → LLM 改进参数 → 重试（有界、并发）----
+    feedback_stats: dict[str, Any] = {}
+    if (os.environ.get("OPENSOFT_DYNAMIC_FEEDBACK", "1").strip().lower()
+            not in ("0", "false", "no")):
+        try:
+            feedback_stats = _run_feedback_loop(
+                candidates, results, prep, _executor_for_thread, docker_ok, image_ok,
+                plan, manifest, attempt, driver, scratch, config, http_mode, poc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("动态反馈闭环异常（忽略）：%s", exc)
+
     confirmed_ids: list[str] = []
-    for finding in candidates:
-        dynamic = _handle_one(finding, executor, docker_ok, image_ok, plan, poc,
-                              manifest, attempt, driver, scratch, config)
+    for finding, dynamic in zip(candidates, results):
         finding.metadata["dynamic"] = dynamic
         if dynamic.get("verdict") == "confirmed":
             finding.status = VulnerabilityStatus.DYNAMIC_CONFIRMED
@@ -238,6 +310,34 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
         else:
             logger.info("动态验证 %s：%s（%s）", dynamic.get("verdict"), finding.id,
                         dynamic.get("skip_reason") or dynamic.get("detail", "")[:60])
+
+    # retry_poc 的 LLM PoC 生成并发执行（串行时每个 retry_poc 候选 1 次 LLM 调用）
+    # 性能优化：该步骤产物仅写入 metadata.dynamic.poc（rounds/source_inject），不参与判定；
+    # 默认跳过以省 LLM 额度/耗时，需要时设 OPENSOFT_DYNAMIC_POC_LLM=1 开启。
+    poc_llm_on: bool = os.environ.get("OPENSOFT_DYNAMIC_POC_LLM", "0").strip().lower() in ("1", "true", "yes")
+    retry_targets: list[Finding] = [
+        f for f in candidates
+        if (f.metadata.get("dynamic") or {}).get("verdict") == "retry_poc"] if poc_llm_on else []
+    if not retry_targets:
+        for f in candidates:
+            d = f.metadata.get("dynamic") or {}
+            if d.get("verdict") == "retry_poc" and d.get("poc") == {"pending": True}:
+                d["poc"] = {"skipped": "disabled by default (set OPENSOFT_DYNAMIC_POC_LLM=1 to enable)"}
+    if retry_targets:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _gen_poc(f: Finding) -> tuple[str, dict[str, Any]]:
+            try:
+                gen = poc.retry_loop(f, is_b_lost=lambda: False)
+                return f.id, {"rounds": gen.get("round"),
+                              "source_inject": gen.get("source_inject", False)}
+            except Exception as exc:  # noqa: BLE001
+                return f.id, {"error": str(exc)[:200]}
+
+        by_id = {f.id: f for f in retry_targets}
+        with ThreadPoolExecutor(max_workers=dyn_concurrency) as ex:
+            for fid, info in ex.map(_gen_poc, retry_targets):
+                by_id[fid].metadata["dynamic"]["poc"] = info
 
     _store_confirmed_to_kb(config, findings, confirmed_ids)
 
@@ -264,6 +364,7 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
         "deploy_plan": plan,
         "docker_ok": docker_ok,
         "dynamic_summary": summary,
+        "dynamic_feedback": feedback_stats,
         "findings": [f.to_dict() for f in findings],
     }
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -285,8 +386,14 @@ def _handle_one(finding: Finding,
                 attempt: bool,
                 driver: EntryDriver,
                 scratch: Path,
-                config: Config) -> dict[str, Any]:
-    """按降级优先级处理单个候选，返回 dynamic 记录。"""
+                config: Config,
+                pre_entry: Optional[dict[str, Any]] = None,
+                pre_params: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """按降级优先级处理单个候选，返回 dynamic 记录。
+
+    :param pre_entry: 已预计算的入口探测结果（并发预计算时传入，避免重复探测）。
+    :param pre_params: 已预计算的 LLM 参数规划结果（并发预计算时传入）。
+    """
     base = {"rule": finding.rule_id,
             "attempted_at": datetime.now().isoformat(timespec="seconds")}
     if not docker_ok:
@@ -305,8 +412,8 @@ def _handle_one(finding: Finding,
         return {**base, "verdict": "skipped", "skip_reason": "no_entry_driver",
                 "detail": "未启用 dynamic_attempts（config），不做泛化探针"}
 
-    # 入口驱动探测（Flask / Django）
-    entry = driver.detect(finding)
+    # 入口驱动探测（Flask / Django）——并发预计算时直接复用
+    entry = pre_entry if pre_entry is not None else driver.detect(finding)
     kind: str = entry.get("kind", "unsupported")
     if kind not in ("flask", "django", "fastapi"):
         return {**base, "verdict": "skipped", "skip_reason": "app_unreachable",
@@ -315,8 +422,9 @@ def _handle_one(finding: Finding,
     http_mode: bool = bool(getattr(config, "dynamic_http", True))
     if kind == "fastapi":
         # FastAPI：TestClient 同进程驱动（httpx 走 ASGI），参数由 LLM/AST 给出
-        script = driver.build_fastapi_probe(finding, config.paths.workspace_root, entry,
-                                            params=_llm_request_params(finding, config))
+        script = driver.build_fastapi_probe(
+            finding, config.paths.workspace_root, entry,
+            params=(pre_params if pre_params is not None else _llm_request_params(finding, config)))
         pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
         # 目标若是 PyPI 已打包应用，从 dist-info/METADATA 补其自身依赖
         for dep in _app_requires(Path(entry.get("root") or config.target)):
@@ -331,7 +439,8 @@ def _handle_one(finding: Finding,
     elif http_mode:
         # 真 HTTP：同进程 WSGI 起服 + 会话 + 免 CSRF + 按视图路由打点（更真实）
         # 参数：先让 LLM 依据代码上下文给出"流到 sink 的参数与值"，失败回退 AST 通配
-        llm_params: dict[str, str] = _llm_request_params(finding, config)
+        llm_params: dict[str, str] = (
+            pre_params if pre_params is not None else _llm_request_params(finding, config))
         script = driver.build_django_http_probe(finding, config.paths.workspace_root,
                                                 entry, params=llm_params)
         pip = []                 # 目标依赖应在沙箱镜像中（如 opensoft/pygoat-django）
@@ -355,10 +464,12 @@ def _handle_one(finding: Finding,
 
     if result is None:
         return {**base, "verdict": "skipped", "skip_reason": "app_unreachable",
-                "detail": f"容器未输出探针报告：{stdout[-400:]}"}
+                "detail": f"容器未输出探针报告：{stdout[-400:]}",
+                "probe_tail": stdout[-800:]}
     if "error" in result:
         return {**base, "verdict": "skipped", "skip_reason": "app_unreachable",
-                "detail": f"{result.get('error')}: {result.get('detail', '')[-400:]}"}
+                "detail": f"{result.get('error')}: {result.get('detail', '')[-400:]}",
+                "probe_tail": (str(result.get('detail', '')) + "\n" + stdout[-600:])[-800:]}
 
     a = int(result.get("track_a", 0))
     b = int(result.get("track_b", 0))
@@ -381,15 +492,201 @@ def _handle_one(finding: Finding,
     rec = {**base, "verdict": verdict, "track_a": a, "track_b": b,
            "policy": p, "policy_used": policy_used,
            "auth_bypass_hit": auth_hit,
-           "routes_tried": result.get("routes_tried", 0)}
+           "routes_tried": result.get("routes_tried", 0),
+           "probe_tail": stdout[-600:]}
     if policy_used > 0:
         rec["policy_samples"] = result.get("policy_samples") or []
     if auth_hit:
         rec["auth_bypass_samples"] = bypass_samples[:3]
     if verdict == "retry_poc":
-        gen = poc.retry_loop(finding, is_b_lost=lambda: False)
-        rec["poc"] = {"rounds": gen.get("round"), "source_inject": gen.get("source_inject", False)}
+        # PoC 生成可能调用 LLM（较慢）：在 run() 中并发补全，这里只占位
+        rec["poc"] = {"pending": True}
     return rec
+
+
+# ---------------------------------------------------------------------------
+# 动态验证反馈闭环（2.0 第二阶段）
+# ---------------------------------------------------------------------------
+
+def _run_feedback_loop(candidates: list[Finding], results: list[dict[str, Any]],
+                       prep: dict[str, Any], executor_getter: Any,
+                       docker_ok: bool, image_ok: bool, plan: dict[str, Any],
+                       manifest: dict[str, Any], attempt: bool, driver: EntryDriver,
+                       scratch: Path, config: Config, http_mode: bool, poc: PocGenerator
+                       ) -> dict[str, Any]:
+    """对 retry_poc / 探针报错的候选做有界反馈重试（并发 + 记忆 + 预算）。
+
+    每轮把上一次参数/结果/探针输出交给 LLM（poc_writer 角色），由它给下一轮参数；
+    确认或 give_up / 无新参数 / 轮数上限 / 预算耗尽即停。结果就地更新 ``results``。
+
+    2.0 P4：候选并发（``OPENSOFT_DYNAMIC_FEEDBACK_CONCURRENCY``，默认 2，线程局部 executor）；
+    成功参数模式写入 AgentMemory（``dynamic``），同 rule+category 的后续候选预填。
+
+    :return: 汇总统计 dict（targets/attempted/confirmed/rounds/budget_exhausted/elapsed_s）。
+    """
+    stats: dict[str, Any] = {"targets": 0, "attempted": 0, "confirmed": 0, "rounds": 0,
+                             "budget_exhausted": False, "elapsed_s": 0.0}
+    try:
+        max_cands = int(os.environ.get("OPENSOFT_DYNAMIC_FEEDBACK_MAX_CANDIDATES") or 6)
+        max_rounds = int(os.environ.get("OPENSOFT_DYNAMIC_MAX_ROUNDS") or 2)
+        concurrency = max(1, int(os.environ.get("OPENSOFT_DYNAMIC_FEEDBACK_CONCURRENCY") or 2))
+    except ValueError:
+        max_cands, max_rounds, concurrency = 6, 2, 2
+    if max_cands <= 0 or max_rounds <= 0:
+        return stats
+    try:
+        budget_s = float(os.environ.get("OPENSOFT_DYNAMIC_FEEDBACK_BUDGET_SECONDS") or 300.0)
+    except ValueError:
+        budget_s = 300.0
+    import threading as _threading
+    import time as _time
+    started = _time.time()
+
+    targets: list[tuple[int, int, Finding, dict[str, Any]]] = []
+    for i, (f, rec) in enumerate(zip(candidates, results)):
+        v = rec.get("verdict")
+        if v == "retry_poc":
+            targets.append((0, i, f, rec))
+        elif v == "skipped" and rec.get("skip_reason") == "app_unreachable":
+            tail = str(rec.get("probe_tail") or rec.get("detail") or "")
+            if any(w in tail.lower() for w in ("traceback", "error", "未输出探针报告")):
+                targets.append((1, i, f, rec))
+    targets.sort(key=lambda x: (x[0], -(x[3].get("track_a") or 0)))
+    targets = targets[:max_cands]
+    stats["targets"] = len(targets)
+    if not targets:
+        return stats
+
+    from modules.llm_analysis.roles import get_role_client
+    client = get_role_client("poc_writer", config.llm)
+    if not getattr(client, "is_available", lambda: False)():
+        logger.info("动态反馈闭环：LLM 不可用，跳过")
+        return stats
+
+    from modules.dynamic_verification.feedback import build_feedback_prompt
+    memory: Any = None
+    try:
+        from modules.llm_analysis.memory import AgentMemory
+        memory = AgentMemory()
+    except Exception:  # noqa: BLE001
+        pass
+
+    lock = _threading.Lock()
+    logger.info("动态反馈闭环：目标 %d 条（最大轮数 %d，并发 %d）",
+                len(targets), max_rounds, concurrency)
+
+    def _time_over() -> bool:
+        return budget_s > 0 and (_time.time() - started) > budget_s
+
+    def _token_over() -> bool:
+        try:
+            from modules.llm_analysis.budget import get_budget
+            return get_budget().exceeded()
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _work(item: tuple[int, int, Finding, dict[str, Any]]) -> None:
+        _prio, idx, finding, rec = item
+        if _time_over() or _token_over():
+            with lock:
+                stats["budget_exhausted"] = True
+            return
+        entry, params = prep.get(finding.id, (None, None))
+        kind = str((entry or {}).get("kind") or "")
+        # 只有 django(HTTP 模式)/fastapi 的探针支持按参数重放
+        if not (kind == "fastapi" or (kind == "django" and http_mode)):
+            return
+        hint_key = hashlib.sha1(
+            f"{finding.rule_id}|{finding.category}".encode()).hexdigest()[:16]
+        cur_params: dict[str, str] = {}
+        if memory is not None:
+            hint = memory.get_dynamic_hint(hint_key)
+            if hint and isinstance(hint.get("params"), dict):
+                cur_params.update({str(k): str(v) for k, v in hint["params"].items()})
+        cur_params.update({str(k): str(v) for k, v in (params or {}).items()})
+        attempts: list[dict[str, Any]] = list(rec.get("attempts") or [])
+        prev_analysis = ""
+        last_rec = rec
+        with lock:
+            stats["attempted"] += 1
+        for round_no in range(1, max_rounds + 1):
+            if _time_over():
+                with lock:
+                    stats["budget_exhausted"] = True
+                logger.warning("动态反馈闭环超出时间预算（%.0fs），提前结束", budget_s)
+                break
+            if _token_over():
+                with lock:
+                    stats["budget_exhausted"] = True
+                logger.warning("token 预算已用尽，提前结束动态反馈闭环")
+                break
+            try:
+                sys_p, usr_p = build_feedback_prompt(finding, last_rec, cur_params, prev_analysis)
+                resp = client.chat_json(sys_p, usr_p)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("动态反馈 LLM 失败（结束该候选）：%s", exc)
+                break
+            with lock:
+                stats["rounds"] += 1
+            analysis = str(resp.get("analysis") or "")[:800]
+            raw_next = resp.get("next_params") or {}
+            next_params = ({str(k): str(v) for k, v in raw_next.items()}
+                           if isinstance(raw_next, dict) else {})
+            give_up = bool(resp.get("give_up"))
+            attempt: dict[str, Any] = {
+                "round": round_no, "analysis": analysis[:400],
+                "next_params": next_params, "give_up": give_up,
+                "prev_verdict": last_rec.get("verdict"),
+                "prev_a": last_rec.get("track_a"), "prev_b": last_rec.get("track_b"),
+            }
+            if give_up or not next_params:
+                attempts.append(attempt)
+                if give_up and last_rec.get("verdict") == "skipped" \
+                        and last_rec.get("skip_reason") == "app_unreachable":
+                    last_rec = {**last_rec, "skip_reason": "llm_judged_untestable",
+                                "detail": (str(last_rec.get("detail") or "")
+                                           + f" | LLM: {analysis}")[:600]}
+                break
+            cur_params = {**cur_params, **next_params}
+            prev_analysis = analysis
+            new_rec = _handle_one(finding, executor_getter(), docker_ok, image_ok, plan, poc,
+                                  manifest, attempt, driver, scratch, config,
+                                  pre_entry=entry, pre_params=cur_params)
+            attempt["result"] = {"verdict": new_rec.get("verdict"),
+                                 "a": new_rec.get("track_a"),
+                                 "b": new_rec.get("track_b"),
+                                 "policy": new_rec.get("policy")}
+            attempts.append(attempt)
+            last_rec = new_rec
+            if new_rec.get("verdict") == "confirmed":
+                if memory is not None:
+                    try:
+                        memory.put_dynamic_hint(hint_key, {"params": cur_params,
+                                                           "rounds": round_no})
+                    except Exception:  # noqa: BLE001
+                        pass
+                with lock:
+                    stats["confirmed"] += 1
+                break
+        if attempts:
+            last_rec = dict(last_rec)
+            last_rec["attempts"] = attempts
+            with lock:
+                results[idx] = last_rec
+            logger.info("动态反馈：%s 轮次=%d → 最终 verdict=%s（a=%s b=%s）",
+                        finding.id, len(attempts), last_rec.get("verdict"),
+                        last_rec.get("track_a"), last_rec.get("track_b"))
+
+    if concurrency > 1 and len(targets) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=concurrency) as ex:
+            list(ex.map(_work, targets))
+    else:
+        for t in targets:
+            _work(t)
+    stats["elapsed_s"] = round(_time.time() - started, 1)
+    logger.info("动态反馈闭环完成：%s", json.dumps(stats, ensure_ascii=False))
+    return stats
 
 
 # ---------------------------------------------------------------------------

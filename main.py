@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -160,11 +161,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 config.fix_suggest)
 
     try:
+        timings: dict[str, float] = {}
+        t0: float = time.time()
+
         # ---- 模块0 ----
         manifest_path: Path = _run_preprocess(config)
+        timings["preprocess"] = round(time.time() - t0, 1); t0 = time.time()
 
         # ---- 模块1（静态分析：数据起点，不可跳过）----
         current: Path = _run_static_analysis(manifest_path, config)
+        timings["static"] = round(time.time() - t0, 1); t0 = time.time()
 
         # ---- 模块2 ----
         if not args.skip_enrich:
@@ -172,21 +178,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             current = config.paths.default_enriched_path
             logger.warning("模块2 已跳过，复用 %s（若不存在后续将降级）", current)
+        timings["enrich"] = round(time.time() - t0, 1); t0 = time.time()
 
         # ---- 模块3 ----
         if not args.skip_llm:
             current = _run_llm_analysis(current, config)
         else:
             logger.warning("模块3 已跳过（--skip-llm）。")
+        timings["llm"] = round(time.time() - t0, 1); t0 = time.time()
 
         # ---- 模块4 ----
         if not args.skip_dynamic:
             current = _run_dynamic_verification(current, manifest_path, config)
         else:
             logger.warning("模块4 已跳过（--skip-dynamic），无运行时验证结论。")
+        timings["dynamic"] = round(time.time() - t0, 1); t0 = time.time()
 
         # ---- 模块5 ----
         json_report, html_report = _run_reporting(current, config)
+        timings["report"] = round(time.time() - t0, 1)
+        logger.info("阶段耗时（秒）：%s", json.dumps(timings, ensure_ascii=False))
 
         logger.info("全流程完成。最终报告：\n  JSON=%s\n  HTML=%s", json_report, html_report)
         return 0

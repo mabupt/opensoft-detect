@@ -128,8 +128,8 @@ def generate_fix_for_confirmed(finding: Finding, config: Config) -> Optional[Fix
         return None
     if str((finding.metadata or {}).get("test_status", "")).lower() != "confirmed":
         return None
-    from modules.llm_analysis.client import LLMClient
-    client = LLMClient(config.llm)
+    from modules.llm_analysis.roles import get_role_client
+    client = get_role_client("fixer", config.llm)
     if not client.is_available():
         finding.metadata["fix"] = {"status": "skipped", "reason": "无 LLM API Key"}
         return None

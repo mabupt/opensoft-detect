@@ -19,8 +19,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from models import (ConfidenceLevel, Finding, Location, Severity, ToolName,
-                    VulnerabilityStatus)
+from models import (ConfidenceLevel, Finding, Location, Severity, TaintStep,
+                    ToolName, VulnerabilityStatus)
 
 logger = logging.getLogger("opensoft_detect.static_analysis.parsers")
 
@@ -70,6 +70,229 @@ def _safe_int(value: Any, default: int = 0) -> int:
 def _snippet_of(text: Any, max_len: int = 2000) -> str:
     """把 lines/snippet 文本截断到 max_len。"""
     return str(text or "")[:max_len]
+
+
+# ---------------------------------------------------------------------------
+# 污点路径解析辅助（2.0：Semgrep dataflow_trace / CodeQL SARIF codeFlows）
+# ---------------------------------------------------------------------------
+
+#: 判定某一步是否为"消毒/校验"的描述关键词（用于 node_type 归类）
+_SANITIZER_KEYWORDS: tuple[str, ...] = ("sanitiz", "validat", "escape", "check",
+                                        "verify", "normalize", "whitelist", "allowlist")
+
+
+def _semgrep_step_location(raw_loc: Any, fallback_path: str) -> Location:
+    """把 Semgrep dataflow 里的 location 结构转为 :class:`Location`。
+
+    :param raw_loc: Semgrep location 字典（``{path,start,end}``）。
+    :param fallback_path: 缺路径时回落到的告警文件路径。
+    :return: Location。
+    """
+    if isinstance(raw_loc, dict) and isinstance(raw_loc.get("location"), dict):
+        raw_loc = raw_loc["location"]
+    if not isinstance(raw_loc, dict):
+        return Location(file_path=fallback_path, start_line=1, end_line=1)
+    path: str = str(raw_loc.get("path") or raw_loc.get("file") or fallback_path)
+    start: dict = raw_loc.get("start") or {}
+    end: dict = raw_loc.get("end") or start
+    return Location(
+        file_path=path,
+        start_line=_safe_int(start.get("line"), 1),
+        end_line=_safe_int(end.get("line"), start.get("line", 1)),
+        start_col=_safe_int(start.get("col"), 1),
+        end_col=_safe_int(end.get("col"), start.get("col", 1)),
+    )
+
+
+def _semgrep_trace(extra: dict[str, Any], file_path: str) -> list[TaintStep]:
+    """解析 Semgrep ``--dataflow-traces`` 的 ``extra.dataflow_trace`` 为污点路径。
+
+    Semgrep JSON 结构（taint 模式）::
+
+        {"taint_source": ["CliLoc", [{path,start,end}, "request.args.get"]],
+         "intermediate_vars": [{"location": {...}, "content": "x"}],
+         "taint_sink": ["CliLoc", [{...}, "eval(...)"]]}
+
+    宽容处理：任一段缺失/格式异常只跳过该步，绝不让单条结果解析失败。
+
+    :param extra: Semgrep 结果的 ``extra`` 段。
+    :param file_path: 告警文件路径（定位缺失时的回落）。
+    :return: TaintStep 列表（无 trace 返回空列表）。
+    """
+    trace = extra.get("dataflow_trace")
+    if not isinstance(trace, dict):
+        return []
+    steps: list[TaintStep] = []
+
+    def _loc_payload(value: Any) -> tuple[Any, str]:
+        """从 ``["CliLoc", [loc, content]]`` / ``[loc, content]`` 中取 (loc, content)。"""
+        if isinstance(value, list) and len(value) >= 2 and isinstance(value[1], list) \
+                and len(value[1]) >= 2:
+            return value[1][0], str(value[1][1])
+        if isinstance(value, list) and len(value) >= 2:
+            return value[0], str(value[1])
+        if isinstance(value, dict):
+            return value.get("location") or value, str(value.get("content") or "")
+        return None, ""
+
+    def _add(node_type: str, value: Any) -> None:
+        loc_raw, content = _loc_payload(value)
+        if loc_raw is None:
+            return
+        steps.append(TaintStep(
+            node_type=node_type,
+            location=_semgrep_step_location(loc_raw, file_path),
+            description=content[:200],
+        ))
+
+    _add("source", trace.get("taint_source"))
+    for item in trace.get("intermediate_vars") or []:
+        try:
+            loc_raw, content = _loc_payload(item)
+            if loc_raw is None:
+                continue
+            low = content.lower()
+            node = "sanitizer" if any(w in low for w in _SANITIZER_KEYWORDS) else "propagator"
+            steps.append(TaintStep(
+                node_type=node,
+                location=_semgrep_step_location(loc_raw, file_path),
+                description=content[:200],
+            ))
+        except Exception:  # noqa: BLE001 - 单步损坏跳过
+            continue
+    _add("sink", trace.get("taint_sink"))
+    return steps
+
+
+_CODEQL_LINE_CACHE: dict[str, list[str]] = {}
+
+
+def _line_snippet(path: str, line: int, max_len: int = 160) -> str:
+    """读取源码某行作为 snippet（CodeQL SARIF 默认不带 region.snippet，需自行补）。
+
+    :param path: 源码文件绝对路径。
+    :param line: 行号（1 起始）。
+    :param max_len: 截断长度。
+    :return: 该行源码文本（去首尾空白）；读不到返回空串。
+    """
+    if not path or line <= 0:
+        return ""
+    try:
+        lines = _CODEQL_LINE_CACHE.get(path)
+        if lines is None:
+            if len(_CODEQL_LINE_CACHE) > 512:
+                _CODEQL_LINE_CACHE.clear()
+            lines = Path(path).read_text(encoding="utf-8", errors="ignore").splitlines()
+            _CODEQL_LINE_CACHE[path] = lines
+        if 1 <= line <= len(lines):
+            return lines[line - 1].strip()[:max_len]
+    except OSError:
+        pass
+    return ""
+
+
+def _codeql_steps_from_threadflow(tf: Any, target_root: Optional[Path]) -> list[TaintStep]:
+    """把一个 SARIF threadFlow 的 locations 转成 TaintStep 列表。"""
+    if not isinstance(tf, dict):
+        return []
+    locs = tf.get("locations") or []
+    steps: list[TaintStep] = []
+    for i, entry in enumerate(locs):
+        try:
+            loc = (entry or {}).get("location") or {}
+            phys = loc.get("physicalLocation") or {}
+            region = phys.get("region") or {}
+            path = _uri_to_path((phys.get("artifactLocation") or {}).get("uri"), target_root)
+            msg = str((loc.get("message") or {}).get("text") or "")
+            if i == 0:
+                node = "source"
+            elif i == len(locs) - 1:
+                node = "sink"
+            elif any(w in msg.lower() for w in _SANITIZER_KEYWORDS):
+                node = "sanitizer"
+            else:
+                node = "propagator"
+            start = _safe_int(region.get("startLine"), 1)
+            var = ""
+            m = re.search(r"for\s+([A-Za-z_][\w.]*)", msg)
+            if m:
+                var = m.group(1)
+            steps.append(TaintStep(
+                node_type=node,
+                location=Location(
+                    file_path=path, start_line=start,
+                    end_line=_safe_int(region.get("endLine"), start),
+                    start_col=_safe_int(region.get("startColumn"), 1),
+                    end_col=_safe_int(region.get("endColumn"), 1),
+                    snippet=_line_snippet(path, start)),
+                variable=var,
+                description=msg[:200],
+            ))
+        except Exception:  # noqa: BLE001 - 单步损坏跳过
+            continue
+    return steps
+
+
+def _codeql_codeflow_steps(result: dict[str, Any],
+                           target_root: Optional[Path]) -> list[TaintStep]:
+    """解析 CodeQL SARIF 的全部 ``codeFlows``，取**最长**的一条 threadFlow 作为污点路径。
+
+    2.0 增强：旧实现只看首个 flow/threadFlow（可能不是最完整的路径），且不带源码行；
+    现在遍历全部 flow 选最长路径，并为每步补上源码行 snippet（供 LLM 直接看到代码）。
+
+    :param result: SARIF ``runs[0].results[i]``。
+    :param target_root: 目标根（把相对 uri 归一化为绝对路径）。
+    :return: TaintStep 列表（无 codeFlows 返回空列表）。
+    """
+    flows = result.get("codeFlows") or []
+    best: list[TaintStep] = []
+    for flow in flows:
+        if not isinstance(flow, dict):
+            continue
+        for tf in flow.get("threadFlows") or []:
+            steps = _codeql_steps_from_threadflow(tf, target_root)
+            if len(steps) > len(best):
+                best = steps
+    return best
+
+
+def _codeql_related(result: dict[str, Any], target_root: Optional[Path]) -> list[dict[str, Any]]:
+    """解析 SARIF ``relatedLocations`` 为 ``[{file, line, message}]``。
+
+    :param result: SARIF 结果项。
+    :param target_root: 目标根。
+    :return: 相关的其它位置列表。
+    """
+    out: list[dict[str, Any]] = []
+    for item in result.get("relatedLocations") or []:
+        try:
+            phys = (item or {}).get("physicalLocation") or {}
+            region = phys.get("region") or {}
+            path = _uri_to_path((phys.get("artifactLocation") or {}).get("uri"), target_root)
+            msg_obj = (item or {}).get("message")
+            msg = str(msg_obj.get("text") or "") if isinstance(msg_obj, dict) else str(msg_obj or "")
+            start_line = _safe_int(region.get("startLine"), 0)
+            out.append({"file": path,
+                        "line": start_line,
+                        "message": msg[:200],
+                        "snippet": _line_snippet(path, start_line)})
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _fingerprint_of(partial: Any) -> str:
+    """从 SARIF ``partialFingerprints`` 中取一个稳定的主指纹字符串。
+
+    :param partial: partialFingerprints 字典。
+    :return: 主指纹；无则空串。
+    """
+    if isinstance(partial, dict) and partial:
+        for key in ("primaryLocationLineHash", "primaryLocationStartColumnFingerprint"):
+            if partial.get(key):
+                return str(partial[key])
+        return str(next(iter(partial.values())))
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -132,12 +355,20 @@ def parse_semgrep_json(text: str) -> list[Finding]:
                 cwe_ids=_cwe(metadata.get("cwe") or []),
                 file_path=file_path,
                 location=loc,
+                taint_flow=_semgrep_trace(extra, file_path),
                 confidence=ConfidenceLevel.MEDIUM,
                 status=VulnerabilityStatus.NEW,
                 raw=res,
                 metadata={
                     "confidence": str(metadata.get("confidence", "")),
                     "tags": list(metadata.get("technology") or []),
+                    # 2.0：稳定指纹 / 自动修复文本 / 规则参考链接（原先丢弃）
+                    "fingerprint": str(extra.get("fingerprint") or ""),
+                    "autofix": (str(extra.get("fix") or "")[:2000]),
+                    "references": [str(r) for r in (metadata.get("references") or [])][:10],
+                    # 弱点分级：规则 metadata 里标 weakness:true 的（except-pass/硬编码口令等）属
+                    # "弱点/审计提示"，不按可利用漏洞口径计误报率
+                    "finding_kind": "weakness" if metadata.get("weakness") else "",
                 },
             ))
         except Exception:  # noqa: BLE001 - 单条损坏跳过，不影响整体
@@ -209,6 +440,10 @@ def parse_codeql_sarif(raw: dict[str, Any], target_root: Optional[Path] = None) 
             "tags": list(props.get("tags") or []),
             "level": str(((rule.get("defaultConfiguration") or {}).get("level")) or "warning"),
             "help": str(props.get("help", "") or ""),
+            # 2.0：规则精度与安全评分（用于排序/研判上下文），以及规则文档链接
+            "security_severity": props.get("security-severity"),
+            "precision": str(props.get("precision") or ""),
+            "help_uri": str(rule.get("helpUri") or ""),
         }
 
     findings: list[Finding] = []
@@ -216,7 +451,8 @@ def parse_codeql_sarif(raw: dict[str, Any], target_root: Optional[Path] = None) 
         try:
             rid: str = str(res.get("ruleId") or "")
             rule = rule_meta.get(_safe_int(res.get("ruleIndex"), -1)) \
-                or {"id": rid, "message": rid, "tags": [], "level": "warning"}
+                or {"id": rid, "message": rid, "tags": [], "level": "warning",
+                    "security_severity": None, "precision": "", "help_uri": ""}
             level: str = str(res.get("level") or rule["level"]).lower()
             severity: Severity = _SARIF_LEVEL.get(level, Severity.MEDIUM)
 
@@ -238,20 +474,34 @@ def parse_codeql_sarif(raw: dict[str, Any], target_root: Optional[Path] = None) 
             )
 
             message: str = str((res.get("message") or {}).get("text") or rule["message"])
+            # 2.0：安全评分（0-10）与精度用于排序/上下文；codeFlows 即引擎给出的完整污点路径
+            sec_sev_raw = rule.get("security_severity")
+            try:
+                sec_sev: Optional[float] = float(sec_sev_raw) if sec_sev_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                sec_sev = None
             findings.append(Finding(
                 id=make_id(ToolName.CODEQL, file_path, rid, start_line),
                 tool=ToolName.CODEQL,
                 rule_id=rid,
                 rule_name=str(rule["name"]) if rule["name"] else rid,
+                rule_url=str(rule.get("help_uri") or ""),
                 severity=severity,
                 message=message,
                 cwe_ids=_cwe(rule["tags"] + [rid]),
                 file_path=file_path,
                 location=loc,
+                taint_flow=_codeql_codeflow_steps(res, target_root),
                 confidence=ConfidenceLevel.MEDIUM,
                 status=VulnerabilityStatus.NEW,
                 raw=res,
-                metadata={"codeql_tags": rule["tags"]},
+                metadata={
+                    "codeql_tags": rule["tags"],
+                    "security_severity": sec_sev,
+                    "precision": str(rule.get("precision") or ""),
+                    "fingerprint": _fingerprint_of(res.get("partialFingerprints")),
+                    "related_locations": _codeql_related(res, target_root),
+                },
             ))
         except Exception:  # noqa: BLE001
             logger.warning("解析 CodeQL SARIF 单条结果失败，已跳过", exc_info=True)
@@ -334,7 +584,8 @@ def parse_pip_audit_json(raw: Any, dep_file: str = "") -> list[Finding]:
                     status=VulnerabilityStatus.NEW,
                     raw=dep,
                     metadata={"package": name, "version": version,
-                              "fix_versions": list(vuln.get("fix_versions") or [])},
+                              "fix_versions": list(vuln.get("fix_versions") or []),
+                              "aliases": aliases},
                 ))
         except Exception:  # noqa: BLE001
             logger.warning("解析 pip-audit 单条依赖失败，已跳过", exc_info=True)

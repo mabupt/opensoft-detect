@@ -192,6 +192,11 @@ class DepChecker(AnalyzerBase):
         # 结果缓存（按清单内容哈希 + TTL）：pip-audit 解析慢且有网络依赖
         cache_file = _json_cache_path("pipaudit", dep_file.read_bytes())
         cached = _json_cache_load(cache_file)
+        # 负缓存：上次 pip-audit 因旧 pin 构建失败（如 psycopg2 无 wheel）→ 本次直接走 OSV，
+        # 避免每次重跑都白耗 ~50s
+        if isinstance(cached, dict) and cached.get("failed"):
+            raise RuntimeError(
+                f"pip-audit 上次执行失败（负缓存命中，跳过）：{str(cached.get('error', ''))[:200]}")
         if cached is not None:
             logger.info("pip-audit 命中本地缓存：%s", dep_file.name)
             return parse_pip_audit_json(cached, dep_file=str(dep_file))
@@ -203,10 +208,12 @@ class DepChecker(AnalyzerBase):
         code, out, err = run_subprocess(cmd, timeout=300)
         # pip-audit 检出漏洞时退出码为 1（0=无漏洞），两者都算命令成功
         if code not in (0, 1):
+            _json_cache_save(cache_file, {"failed": True, "error": f"rc={code}: {err[:300]}"})
             raise RuntimeError(f"pip-audit 返回码 {code}: {err[:800]}")
         try:
             raw = json.loads(out)
         except json.JSONDecodeError as exc:
+            _json_cache_save(cache_file, {"failed": True, "error": f"bad json: {str(exc)[:200]}"})
             raise RuntimeError(f"pip-audit 输出不是合法 JSON: {exc}") from exc
         _json_cache_save(cache_file, raw)
         return parse_pip_audit_json(raw, dep_file=str(dep_file))

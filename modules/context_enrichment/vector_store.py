@@ -63,6 +63,8 @@ class QdrantVectorStore:
         self._cwe_map: Optional[dict[str, str]] = None
         # 嵌入模型加载守护状态（后台线程加载，失败熔断，避免卡死主流程）
         self._embed_lock: threading.Lock = threading.Lock()
+        # 推理调用锁：并发研判（模块3 线程池）时 fastembed 推理串行化，避免模型内部状态竞争
+        self._embed_run_lock: threading.Lock = threading.Lock()
         self._embed_loaded: bool = False
         self._embed_failed: Optional[str] = None
 
@@ -132,7 +134,8 @@ class QdrantVectorStore:
         if self._embed_model is None:
             raise RuntimeError(self._embed_failed or "嵌入模型不可用")
         try:
-            vec = next(self._embed_model.embed([text[:2000]]))  # 限制长度防异常
+            with self._embed_run_lock:      # 并发研判时串行化模型推理
+                vec = next(self._embed_model.embed([text[:2000]]))  # 限制长度防异常
             return [float(x) for x in vec]
         except Exception as exc:  # noqa: BLE001
             msg = f"向量化失败：{exc}"

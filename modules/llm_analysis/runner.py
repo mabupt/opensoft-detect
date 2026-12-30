@@ -71,7 +71,8 @@ def run(enriched_path: Path, config: Config) -> Path:
         kb = None
 
     # ---- LLM 研判 ----
-    client = LLMClient(config.llm)
+    from modules.llm_analysis.roles import get_role_client
+    client = get_role_client("triage", config.llm)
     llm_available: bool = client.is_available()
     if not llm_available:
         logger.warning("未配置 LLM API Key（ANTHROPIC_API_KEY/OPENAI_API_KEY），"
@@ -82,17 +83,17 @@ def run(enriched_path: Path, config: Config) -> Path:
                                "llm": 0, "escalated": 0, "no_key": 0,
                                "endpoint_down": 0}
     escalation_model: str = os.environ.get("OPENSOFT_LLM_ESCALATION_MODEL", "").strip()
-    consecutive_fail: int = 0
-    endpoint_down: bool = False
-    verified: list[Finding] = []
-    for finding in kept:
+    verified: list[Finding] = kept
+
+    # ---- 1) 确定性路由（不调用 LLM）：依赖事实 / 策略可判 / 无 Key ----
+    llm_queue: list[Finding] = []
+    for finding in verified:
         # 路由1：依赖漏洞（pip-audit/OSV）是事实性结论，不调 LLM
         if finding.tool == ToolName.PIP_AUDIT:
             finding.status = VulnerabilityStatus.TRUE_POSITIVE
             finding.confidence = ConfidenceLevel.HIGH
             finding.metadata.setdefault("llm", {})["skipped"] = "dependency-factual"
             routing["dependency_factual"] += 1
-            verified.append(finding)
             continue
         # 路由2：规则明确类（弱哈希等）——策略可判，跳过 LLM（省调用，结论稳定）
         if _policy_decidable(finding):
@@ -100,47 +101,87 @@ def run(enriched_path: Path, config: Config) -> Path:
             finding.confidence = ConfidenceLevel.HIGH
             finding.metadata.setdefault("llm", {})["skipped"] = "policy-decidable"
             routing["policy_decidable"] += 1
-            verified.append(finding)
             continue
         if not llm_available:
             finding.metadata.setdefault("llm", {})["skipped"] = "no_api_key"
             routing["no_key"] += 1
-            verified.append(finding)
             continue
-        # 端点熔断：连续失败达阈值即放弃本轮剩余 LLM 调用（避免"重试×条目数"放大耗时）
-        if endpoint_down:
-            finding.metadata.setdefault("llm", {})["skipped"] = "llm_endpoint_down"
-            routing["endpoint_down"] += 1
-            verified.append(finding)
-            continue
+        llm_queue.append(finding)
+
+    # ---- 2) LLM 研判（线程池并发；共享熔断状态用锁保护）----
+    # 性能：串行时每次调用 20-40s（推理模型更久），15 条即 5-10 分钟；
+    # 并发度由 OPENSOFT_LLM_CONCURRENCY 控制（默认 3）。
+    if llm_queue:
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        concurrency: int = max(1, int(os.environ.get("OPENSOFT_LLM_CONCURRENCY") or 3))
+        lock = threading.Lock()
+        state: dict[str, Any] = {"consecutive_fail": 0, "endpoint_down": False}
+
+        def _judge_one(finding: Finding) -> None:
+            """对单条 Finding 执行研判（含可选升级模型复核）。"""
+            with lock:
+                # 端点熔断：连续失败达阈值即放弃本轮剩余 LLM 调用
+                if state["endpoint_down"]:
+                    finding.metadata.setdefault("llm", {})["skipped"] = "llm_endpoint_down"
+                    routing["endpoint_down"] += 1
+                    return
+            try:
+                judge.judge(finding)
+                with lock:
+                    state["consecutive_fail"] = 0
+                    routing["llm"] += 1
+                # 路由3：仍不确定 → 若配置了升级模型，用它复核一次（分级调用，省钱）
+                if escalation_model and finding.status == VulnerabilityStatus.UNVERIFIED:
+                    try:
+                        from dataclasses import replace as _replace
+                        esc_client = LLMClient(_replace(config.llm, model=escalation_model))
+                        FalsePositiveJudge(esc_client, kb=kb,
+                                           fix_suggest=config.fix_suggest).judge(finding)
+                        with lock:
+                            routing["escalated"] += 1
+                        logger.info("升级模型复核 %s -> %s", finding.id, finding.status.value)
+                    except Exception as exc2:  # noqa: BLE001
+                        logger.warning("升级模型复核失败（保留原判定）：%s", exc2)
+                logger.info("研判 %s -> %s (confidence=%s)", finding.id,
+                            finding.status.value, finding.confidence.value)
+            except Exception as exc:  # noqa: BLE001 - 单条研判失败降级
+                finding.status = VulnerabilityStatus.UNVERIFIED
+                finding.metadata.setdefault("llm", {})["error"] = str(exc)
+                with lock:
+                    state["consecutive_fail"] += 1
+                    fails = state["consecutive_fail"]
+                    tripped = False
+                    if fails >= 3 and not state["endpoint_down"]:
+                        state["endpoint_down"] = True
+                        tripped = True
+                logger.error("研判 %s 失败（连续 %d 次），标记 unverified：%s",
+                             finding.id, fails, exc)
+                if tripped:
+                    logger.warning("LLM 端点连续失败 %d 次，**熔断本轮剩余调用**"
+                                   "（避免重试放大耗时）。", fails)
+
+        if concurrency <= 1:
+            for f in llm_queue:
+                _judge_one(f)
+        else:
+            logger.info("LLM 研判并发度：%d（待研判 %d 条）", concurrency, len(llm_queue))
+            with ThreadPoolExecutor(max_workers=concurrency) as ex:
+                list(ex.map(_judge_one, llm_queue))
+
+    # ---- 3) Investigator Agent（按需探索）+ 独立复核（verifier）----
+    agent_stats: dict[str, Any] = {"enabled": False, "targets": 0, "investigated": 0,
+                                   "verifier_calls": 0, "debate_calls": 0, "memory_hits": 0,
+                                   "steps": 0, "tool_calls": 0}
+    agent_enabled: bool = os.environ.get("OPENSOFT_AGENT_ENABLE", "1").strip().lower() \
+        not in ("0", "false", "no")
+    if agent_enabled and llm_available and kept:
         try:
-            judge.judge(finding)
-            consecutive_fail = 0
-            routing["llm"] += 1
-            # 路由3：仍不确定 → 若配置了升级模型，用它复核一次（分级调用，省钱）
-            if escalation_model and finding.status == VulnerabilityStatus.UNVERIFIED:
-                try:
-                    from dataclasses import replace as _replace
-                    esc_client = LLMClient(_replace(config.llm, model=escalation_model))
-                    FalsePositiveJudge(esc_client, kb=kb,
-                                       fix_suggest=config.fix_suggest).judge(finding)
-                    routing["escalated"] += 1
-                    logger.info("升级模型复核 %s -> %s", finding.id, finding.status.value)
-                except Exception as exc2:  # noqa: BLE001
-                    logger.warning("升级模型复核失败（保留原判定）：%s", exc2)
-            logger.info("研判 %s -> %s (confidence=%s)", finding.id,
-                        finding.status.value, finding.confidence.value)
-        except Exception as exc:  # noqa: BLE001 - 单条研判失败降级
-            finding.status = VulnerabilityStatus.UNVERIFIED
-            finding.metadata.setdefault("llm", {})["error"] = str(exc)
-            consecutive_fail += 1
-            logger.error("研判 %s 失败（连续 %d 次），标记 unverified：%s",
-                         finding.id, consecutive_fail, exc)
-            if consecutive_fail >= 3:
-                endpoint_down = True
-                logger.warning("LLM 端点连续失败 %d 次，**熔断本轮剩余调用**"
-                               "（避免重试放大耗时）。", consecutive_fail)
-        verified.append(finding)
+            _run_agent_stage(kept, config, kb, agent_stats)
+        except Exception as exc:  # noqa: BLE001 - agent 失败不影响 triage 结论
+            logger.warning("agent 阶段异常（忽略，保留 triage 结论）：%s", exc)
+    logger.info("agent 阶段统计：%s", json.dumps(agent_stats, ensure_ascii=False))
 
     summary: dict[str, int] = dict(Counter(f.status.value for f in verified))
     out_path: Path = config.paths.default_verdict_path
@@ -152,6 +193,7 @@ def run(enriched_path: Path, config: Config) -> Path:
         "llm_available": llm_available,
         "verdict_summary": summary,
         "llm_routing": routing,
+        "agent_stats": agent_stats,
         "findings": [f.to_dict() for f in verified],
     }
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -162,6 +204,167 @@ def run(enriched_path: Path, config: Config) -> Path:
 # ---------------------------------------------------------------------------
 # 辅助
 # ---------------------------------------------------------------------------
+
+def _verdict_to_status(verdict: str) -> VulnerabilityStatus:
+    """agent/verifier 的 verdict 字符串 → 生命周期状态。"""
+    v = str(verdict or "").strip().lower()
+    if v == "true_positive":
+        return VulnerabilityStatus.TRUE_POSITIVE
+    if v == "false_positive":
+        return VulnerabilityStatus.FALSE_POSITIVE
+    return VulnerabilityStatus.UNVERIFIED
+
+
+def _select_investigation_targets(findings: list[Finding], max_n: int) -> list[Finding]:
+    """挑选进入 agent 按需探索的 findings（预算内，按优先级）。
+
+    优先级：triage 判 uncertain(unverified) > TRUE_POSITIVE 且置信度中/低 > 尚未研判(new)。
+    """
+    scored: list[tuple[int, int, Finding]] = []
+    for idx, f in enumerate(findings):
+        if f.tool == ToolName.PIP_AUDIT:
+            continue
+        if f.status == VulnerabilityStatus.UNVERIFIED:
+            scored.append((0, idx, f))
+        elif f.status == VulnerabilityStatus.TRUE_POSITIVE and f.confidence in (
+                ConfidenceLevel.MEDIUM, ConfidenceLevel.LOW):
+            scored.append((1, idx, f))
+        elif f.status == VulnerabilityStatus.NEW:
+            scored.append((2, idx, f))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    return [f for _, _, f in scored[:max(0, max_n)]]
+
+
+def _apply_agent_result(finding: Finding, res: dict[str, Any], stats: dict[str, Any]) -> None:
+    """把 agent 结论写回 Finding。"""
+    status = _verdict_to_status(res.get("verdict", "uncertain"))
+    conf = str(res.get("confidence") or "").lower()
+    # agent 读了代码并给出结论 → 以 agent 为准（确定性 guard 是子串启发式，可能误命中
+    # docstring/注释——如 SecurityEval 片段里 docstring 写了 validate 导致误降级）；
+    # 但把冲突记录下来供审计。
+    guard = (finding.metadata.get("guard_postfilter") or {})
+    guard_conflict = bool(guard.get("downgraded")) and status == VulnerabilityStatus.TRUE_POSITIVE
+    if guard_conflict:
+        finding.metadata["agent_guard_conflict"] = True
+        logger.info("agent 判 TP 且与确定性守卫后过滤冲突 → 以 agent（已读代码）为准：%s",
+                    finding.id)
+
+    finding.status = status
+    if conf in ("high", "medium", "low"):
+        finding.confidence = {"high": ConfidenceLevel.HIGH,
+                              "medium": ConfidenceLevel.MEDIUM,
+                              "low": ConfidenceLevel.LOW}[conf]
+    if res.get("reason"):
+        finding.llm_verdict_reason = str(res["reason"])[:1500]
+    if isinstance(res.get("cwe_ids"), list) and res["cwe_ids"]:
+        finding.cwe_ids = [str(c) for c in res["cwe_ids"]][:10]
+    finding.metadata["agent"] = {
+        "verdict": res.get("verdict"), "confidence": conf,
+        "reason": str(res.get("reason") or "")[:800],
+        "evidence": res.get("evidence") or [],
+        "codeql_verified": res.get("codeql_verified") or "",
+        "steps": res.get("steps"), "tool_calls": res.get("tool_calls") or [],
+        "memory_hit": bool(res.get("memory_hit")),
+        "guard_conflict": guard_conflict,
+    }
+    if res.get("memory_hit"):
+        stats["memory_hits"] = stats.get("memory_hits", 0) + 1
+
+
+def _apply_verifier_result(finding: Finding, vr: dict[str, Any]) -> None:
+    """把 verifier 的独立复核结论写回 Finding。"""
+    finding.status = _verdict_to_status(vr.get("verdict", "uncertain"))
+    conf = str(vr.get("confidence") or "").lower()
+    if conf in ("high", "medium", "low"):
+        finding.confidence = {"high": ConfidenceLevel.HIGH,
+                              "medium": ConfidenceLevel.MEDIUM,
+                              "low": ConfidenceLevel.LOW}[conf]
+    if vr.get("reason"):
+        finding.llm_verdict_reason = str(vr["reason"])[:1500]
+    if isinstance(vr.get("cwe_ids"), list) and vr["cwe_ids"]:
+        finding.cwe_ids = [str(c) for c in vr["cwe_ids"]][:10]
+    finding.metadata["verifier"] = {"verdict": vr.get("verdict"),
+                                    "confidence": conf,
+                                    "reason": str(vr.get("reason") or "")[:600]}
+
+
+def _run_agent_stage(findings: list[Finding], config: Config, kb: Optional[VulnerabilityKB],
+                     stats: dict[str, Any]) -> None:
+    """Investigator Agent 阶段：对预算内目标做按需探索，冲突/不确定时走独立复核。"""
+    from modules.llm_analysis.agent import (FindingInvestigator, debate_verdict,
+                                             independent_verify)
+    from modules.llm_analysis.memory import AgentMemory
+    from modules.llm_analysis.roles import get_role_client
+
+    try:
+        max_n = int(os.environ.get("OPENSOFT_AGENT_MAX_FINDINGS") or 5)
+    except ValueError:
+        max_n = 5
+    targets = _select_investigation_targets(findings, max_n)
+    stats["enabled"] = True
+    stats["targets"] = len(targets)
+    if not targets:
+        return
+    inv_client = get_role_client("investigator", config.llm)
+    ver_client = get_role_client("verifier", config.llm)
+    memory = AgentMemory()
+    investigator = FindingInvestigator(inv_client, config.target, memory=memory)
+    logger.info("agent 阶段：目标 %d 条（max_findings=%d, max_steps=%d）",
+                len(targets), max_n, investigator.max_steps)
+
+    for f in targets:
+        try:
+            from modules.llm_analysis.budget import get_budget
+            if get_budget().exceeded():
+                logger.warning("token 预算已用尽，跳过剩余 agent 目标（%d 条）", len(targets))
+                break
+        except Exception:  # noqa: BLE001
+            pass
+        before = f.status
+        res = investigator.investigate(f)
+        if res is None:
+            continue
+        _apply_agent_result(f, res, stats)
+        agent_status = f.status
+        # 冲突或仍不确定 → 独立复核（verifier）
+        need_verify = (res.get("verdict") == "uncertain"
+                       or (before != VulnerabilityStatus.UNVERIFIED and agent_status != before))
+        if need_verify:
+            vr = None
+            try:
+                from modules.llm_analysis.budget import get_budget
+                budget_ok = not get_budget().exceeded()
+            except Exception:  # noqa: BLE001
+                budget_ok = True
+            if budget_ok:
+                # 多智能体 debate（TP 辩护 vs FP 质疑 → 裁判），借鉴 "Does Architecture Matter?"
+                vr = debate_verdict(ver_client, f)
+                stats["debate_calls"] = stats.get("debate_calls", 0) + 1
+            if vr is None:
+                vr = independent_verify(ver_client, f)
+                stats["verifier_calls"] = stats.get("verifier_calls", 0) + 1
+            if vr is not None:
+                _apply_verifier_result(f, vr)
+        if kb is not None:
+            try:
+                kb.store_adjudicated(f)
+            except Exception:  # noqa: BLE001
+                pass
+        logger.info("agent %s -> %s（triage=%s, steps=%s, tools=%s）",
+                    f.id, f.status.value, before.value, res.get("steps"),
+                    len(res.get("tool_calls") or []))
+
+    stats["investigated"] = investigator.stats.get("investigated", 0)
+    stats["steps"] = investigator.stats.get("steps", 0)
+    stats["tool_calls"] = investigator.stats.get("tool_calls", 0)
+    stats["memory_hits"] = investigator.stats.get("memory_hits", 0)
+    stats["memory"] = memory.stats()
+    try:
+        from modules.llm_analysis.budget import get_budget
+        stats["token_budget"] = get_budget().stats()
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def _policy_decidable(finding: Finding) -> bool:
     """规则明确、可由确定性策略判定的类别（弱哈希等），跳过 LLM。

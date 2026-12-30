@@ -171,6 +171,7 @@ class Finding:
     message: str = ""                         # 发现的自然语言描述
     cwe_ids: list[str] = field(default_factory=list)      # 关联 CWE，如 ["CWE-78"]
     attack_techniques: list[str] = field(default_factory=list)  # 关联 ATT&CK，如 ["T1059"]
+    category: str = ""                        # 归一化漏洞类别（2.0：跨引擎去重/互补用，如 cmd_injection）
 
     # --- 位置与证据 ---
     file_path: str = ""                       # 主告警所在文件（冗余存储便于过滤/排序）
@@ -219,6 +220,7 @@ class Finding:
             "message": self.message,
             "cwe_ids": list(self.cwe_ids),
             "attack_techniques": list(self.attack_techniques),
+            "category": self.category,
             "file_path": self.file_path,
             "location": _loc_to_dict(self.location) if self.location else None,
             "taint_flow": [_ts_to_dict(s) for s in self.taint_flow],
@@ -255,6 +257,7 @@ class Finding:
             message=str(d.get("message", "")),
             cwe_ids=[str(c) for c in (d.get("cwe_ids") or [])],
             attack_techniques=[str(t) for t in (d.get("attack_techniques") or [])],
+            category=str(d.get("category", "")),
             file_path=str(d.get("file_path", "")),
             location=_loc_from_dict(d.get("location")),
             taint_flow=[_ts_from_dict(s) for s in taint_flow_raw if isinstance(s, dict)],
