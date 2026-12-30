@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import logging
 import os
@@ -38,6 +39,47 @@ TOOL_OBS_MAX_CHARS: int = 1500
 
 def _truncate(text: str, n: int = TOOL_OBS_MAX_CHARS) -> str:
     return text if len(text) <= n else text[:n] + f"\n…(truncated, total {len(text)} chars)"
+
+
+def _enclosing_function(root: Path, finding: Finding) -> Optional[tuple[str, str]]:
+    """定位 Finding 所在函数，返回 (源码哈希键, 简报)；找不到返回 None。"""
+    fp = Path(str(finding.file_path or ""))
+    if not fp.is_absolute():
+        fp = root / fp
+    try:
+        src = fp.read_text(encoding="utf-8", errors="ignore")
+        tree = ast.parse(src)
+    except (OSError, SyntaxError):
+        return None
+    line = finding.location.start_line if finding.location else 1
+    best: Optional[ast.AST] = None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            end = getattr(node, "end_lineno", None) or node.lineno
+            if node.lineno <= line <= end and (best is None or node.lineno >= best.lineno):
+                best = node
+    if best is None:
+        return None
+    end = getattr(best, "end_lineno", None) or best.lineno
+    seg = "\n".join(src.splitlines()[best.lineno - 1: end])
+    key = hashlib.sha1(seg.encode("utf-8", errors="ignore")).hexdigest()[:20]
+    return key, f"{best.name}（{fp.name}:{best.lineno}-{end}）"
+
+
+def _remember_function_summary(memory: Optional[AgentMemory],
+                               fn: Optional[tuple[str, str]],
+                               res: dict[str, Any]) -> None:
+    """agent final 时顺带把所在函数的研判摘要写入 functions 记忆。"""
+    if memory is None or fn is None:
+        return
+    try:
+        evidence = "; ".join(str(e) for e in (res.get("evidence") or [])[:3])
+        summary = (f"{fn[1]} | verdict={res.get('verdict')} confidence={res.get('confidence')}"
+                   f" | {str(res.get('reason') or '')[:300]}"
+                   + (f" | evidence: {evidence[:300]}" if evidence else ""))
+        memory.put_function_summary(fn[0], summary[:800])
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class InvestigationTools:
@@ -484,6 +526,12 @@ class FindingInvestigator:
         tools = InvestigationTools(finding, self.root)
         system = _agent_system_prompt(self.max_steps)
         transcript: list[str] = [_evidence_text(finding)]
+        fn = _enclosing_function(self.root, finding)
+        if self.memory is not None and fn is not None:
+            prior_summary = self.memory.get_function_summary(fn[0])
+            if prior_summary:
+                self.stats["memory_hits"] += 1
+                transcript.append(f"## 函数历史分析摘要（记忆，函数 {fn[1]}）\n{prior_summary[:800]}")
         tool_calls: list[dict[str, Any]] = []
         seen: set[str] = set()
 
@@ -519,6 +567,7 @@ class FindingInvestigator:
                 self.stats["tool_calls"] += len(tool_calls)
                 if self.memory is not None and sig:
                     self.memory.put_investigation(sig, dict(res))
+                    _remember_function_summary(self.memory, fn, res)
                 return res
 
             if action == "tool":
@@ -558,6 +607,7 @@ class FindingInvestigator:
         self.stats["tool_calls"] += len(tool_calls)
         if self.memory is not None and sig:
             self.memory.put_investigation(sig, dict(res))
+            _remember_function_summary(self.memory, fn, res)
         return res
 
 

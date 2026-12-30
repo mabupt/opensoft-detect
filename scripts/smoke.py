@@ -206,6 +206,18 @@ def check_key_functions() -> list[str]:
         expect(mem.get_investigation(sig) is not None, "agent 记忆：investigation 未命中")
         expect(mem.get_tool_result("read_file", {"path": "a.py"}) == "1: x=1",
                "agent 记忆：工具缓存未命中")
+        # triage 记忆：同规则+同代码模式签名一致（与绝对路径无关）
+        tsig = AgentMemory.triage_signature(sanitized)
+        mem.put_triage(tsig, {"status": "true_positive", "confidence": "high",
+                              "reason": "eval", "cwe_ids": ["CWE-95"]})
+        expect(mem.get_triage(tsig) is not None and mem.stats().get("triage") == 1,
+               "agent 记忆：triage 未命中")
+        other = Finding(id="smoke-2", tool=ToolName.CODEQL, rule_id="r", message="m",
+                        file_path="b.py", severity=Severity.HIGH,
+                        location=Location(file_path="b.py", start_line=1, end_line=1,
+                                          snippet="p = secure_filename(name)"))
+        expect(AgentMemory.triage_signature(other) == tsig,
+               "triage 记忆签名不应依赖路径")
 
     # 11) Agent 工具 + 循环（fake client：先调工具再给 final）
     from modules.llm_analysis.agent import FindingInvestigator, InvestigationTools
@@ -237,6 +249,32 @@ def check_key_functions() -> list[str]:
         expect(res is not None and res.get("verdict") == "true_positive"
                and res.get("steps") == 2 and len(res.get("tool_calls") or []) == 1,
                "agent 循环（工具→final）异常")
+
+        # 函数摘要记忆：final 时写 functions，同函数另一 finding 可复用摘要
+        fmem = AgentMemory(path=Path(td) / "agent_mem.json")
+        inv_m = FindingInvestigator(_FakeAgentClient(), root, memory=fmem, max_steps=3)
+        res_m = inv_m.investigate(sanitized)
+        expect(res_m is not None and fmem.stats().get("functions") == 1,
+               "函数摘要记忆未写入")
+
+        class _CaptureFinalClient:
+            def __init__(self) -> None:
+                self.prompts: list[str] = []
+            def chat_json(self, system: str, user: str) -> dict:
+                self.prompts.append(user)
+                return {"action": "final", "verdict": "true_positive", "confidence": "high",
+                        "reason": "复用摘要", "cwe_ids": ["CWE-95"]}
+
+        cap = _CaptureFinalClient()
+        other_f = Finding(id="smoke-fn-2", tool=ToolName.CODEQL, rule_id="r2", message="m",
+                          file_path="a.py", severity=Severity.HIGH,
+                          location=Location(file_path="a.py", start_line=1, end_line=1,
+                                            snippet="p = secure_filename(name)"))
+        inv2 = FindingInvestigator(cap, root, memory=fmem, max_steps=2)
+        res2 = inv2.investigate(other_f)
+        expect(res2 is not None and cap.prompts
+               and "函数历史分析摘要" in cap.prompts[0],
+               "函数摘要记忆未注入 investigator prompt")
 
     # 11.5) verifier 独立复核
     from modules.llm_analysis.agent import independent_verify

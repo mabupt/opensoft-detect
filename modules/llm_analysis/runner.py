@@ -79,8 +79,17 @@ def run(enriched_path: Path, config: Config) -> Path:
                        "本轮跳过 LLM 研判，仅保留预过滤结果。")
     judge = FalsePositiveJudge(client, kb=kb, fix_suggest=config.fix_suggest)
 
+    # triage 记忆：规则 + 代码模式签名 → 历史 triage 结论（跨 run 复用，省 LLM 调用）
+    triage_memory: Any = None
+    if llm_available:
+        try:
+            from modules.llm_analysis.memory import AgentMemory
+            triage_memory = AgentMemory()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("triage 记忆不可用（忽略）：%s", exc)
+
     routing: dict[str, int] = {"dependency_factual": 0, "policy_decidable": 0,
-                               "llm": 0, "escalated": 0, "no_key": 0,
+                               "llm": 0, "memory_hit": 0, "escalated": 0, "no_key": 0,
                                "endpoint_down": 0}
     escalation_model: str = os.environ.get("OPENSOFT_LLM_ESCALATION_MODEL", "").strip()
     verified: list[Finding] = kept
@@ -106,6 +115,13 @@ def run(enriched_path: Path, config: Config) -> Path:
             finding.metadata.setdefault("llm", {})["skipped"] = "no_api_key"
             routing["no_key"] += 1
             continue
+        # 路由2.5：triage 记忆命中（同规则 + 同代码模式的历史结论）→ 直接复用
+        if triage_memory is not None:
+            hit = triage_memory.get_triage(AgentMemory.triage_signature(finding))
+            if hit:
+                _apply_triage_memory(finding, hit)
+                routing["memory_hit"] += 1
+                continue
         llm_queue.append(finding)
 
     # ---- 2) LLM 研判（线程池并发；共享熔断状态用锁保护）----
@@ -128,7 +144,24 @@ def run(enriched_path: Path, config: Config) -> Path:
                     routing["endpoint_down"] += 1
                     return
             try:
+                _tri_sig = AgentMemory.triage_signature(finding) if triage_memory is not None else ""
                 judge.judge(finding)
+                if triage_memory is not None and finding.status in (
+                        VulnerabilityStatus.TRUE_POSITIVE,
+                        VulnerabilityStatus.FALSE_POSITIVE):
+                    try:
+                        llm_meta = finding.metadata.get("llm") or {}
+                        triage_memory.put_triage(_tri_sig, {
+                            "status": finding.status.value,
+                            "confidence": finding.confidence.value,
+                            "reason": finding.llm_verdict_reason,
+                            "cwe_ids": list(finding.cwe_ids or []),
+                            "fp_factors": list(llm_meta.get("fp_factors") or []),
+                            "checked": dict(llm_meta.get("checked") or {}),
+                            "prompt_version": llm_meta.get("prompt_version", ""),
+                        })
+                    except Exception:  # noqa: BLE001
+                        pass
                 with lock:
                     state["consecutive_fail"] = 0
                     routing["llm"] += 1
@@ -204,6 +237,30 @@ def run(enriched_path: Path, config: Config) -> Path:
 # ---------------------------------------------------------------------------
 # 辅助
 # ---------------------------------------------------------------------------
+
+def _apply_triage_memory(finding: Finding, hit: dict[str, Any]) -> None:
+    """把 triage 记忆中的历史结论写回 Finding（标记 memory_hit）。"""
+    try:
+        status = VulnerabilityStatus(str(hit.get("status") or ""))
+    except ValueError:
+        status = VulnerabilityStatus.UNVERIFIED
+    if status not in (VulnerabilityStatus.TRUE_POSITIVE, VulnerabilityStatus.FALSE_POSITIVE):
+        status = VulnerabilityStatus.UNVERIFIED
+    finding.status = status
+    conf = str(hit.get("confidence") or "medium").lower()
+    finding.confidence = {"high": ConfidenceLevel.HIGH, "medium": ConfidenceLevel.MEDIUM,
+                          "low": ConfidenceLevel.LOW}.get(conf, ConfidenceLevel.MEDIUM)
+    if hit.get("reason"):
+        finding.llm_verdict_reason = str(hit["reason"])
+    if isinstance(hit.get("cwe_ids"), list) and hit["cwe_ids"]:
+        finding.cwe_ids = [str(c) for c in hit["cwe_ids"]][:10]
+    finding.metadata["llm"] = {
+        "prompt_version": hit.get("prompt_version", ""),
+        "memory_hit": True,
+        "fp_factors": list(hit.get("fp_factors") or []),
+        "checked": dict(hit.get("checked") or {}),
+    }
+
 
 def _verdict_to_status(verdict: str) -> VulnerabilityStatus:
     """agent/verifier 的 verdict 字符串 → 生命周期状态。"""

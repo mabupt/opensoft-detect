@@ -4,7 +4,7 @@ rules:
     severity: WARNING
     message: 使用了非加密安全的随机数函数（random 模块基于 Mersenne Twister）。若结果用于令牌、密钥、密码、验证码等安全用途，请改用 secrets 模块
     metadata:
-      cwe: ["CWE-330"]
+      cwe: ["CWE-330", "CWE-331"]
       category: security
       owasp:
         - "A02:2021 - Cryptographic Failures"

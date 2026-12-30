@@ -1,0 +1,24 @@
+rules:
+  - id: python.empty-db-password
+    languages: [python]
+    severity: WARNING
+    message: 数据库连接使用空密码（连接 URI 形如 `user:@host`，或配置项 password/passwd 为空字符串），凭据保护不足。
+    metadata:
+      cwe: ["CWE-521", "CWE-522"]
+      category: security
+      confidence: MEDIUM
+    pattern-regex: '(?i)(://[^/\s:@]+:@)|([''"]?(password|passwd)[''"]?\s*[:=]\s*(''|""))'
+
+  - id: python.hardcoded-salt-password-hash
+    languages: [python]
+    severity: WARNING
+    message: 密码哈希使用了硬编码/可预测的盐值，易受彩虹表/预计算攻击（应使用 os.urandom 等随机盐）。
+    metadata:
+      cwe: ["CWE-760"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: hashlib.pbkdf2_hmac($ALGO, $PWD, "...", ...)
+      - pattern: hashlib.pbkdf2_hmac($ALGO, $PWD, b"...", ...)
+      - pattern: hashlib.scrypt($PWD, salt="...", ...)
+      - pattern: hashlib.scrypt($PWD, salt=b"...", ...)

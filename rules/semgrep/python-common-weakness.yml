@@ -65,7 +65,7 @@ rules:
     severity: WARNING
     message: 使用了弱哈希算法（MD5/SHA1），不适合安全用途。
     metadata:
-      cwe: ["CWE-327", "CWE-328"]
+      cwe: ["CWE-327", "CWE-328", "CWE-759"]
       category: security
       confidence: HIGH
     pattern-either:
