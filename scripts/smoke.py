@@ -401,6 +401,28 @@ def check_key_functions() -> list[str]:
     attr_bad = attribute_finding(f_weak_ev, {"evidence": ev, "track_a": 1, "track_b": 1, "policy": 0})
     expect(not attr_bad["matched"], "弱点类 Finding 不应被跨类别动态证据确认")
 
+    # 15.9) 动态独立发现（P1）：强证据 + 未与已有 Finding 重合 → 新增 DYNAMIC Finding
+    from types import SimpleNamespace
+    from modules.dynamic_verification.evidence import dynamic_findings_from_evidence
+    fake_cfg = SimpleNamespace(target=Path("D:/tgt"),
+                               paths=SimpleNamespace(workspace_root=Path("D:/ws")))
+    ev_item = {"file": "/workspace/app.py", "line": 20, "sink": "execute", "hits": 3,
+               "tainted": 1, "policy": 0, "route": "/q", "method": "GET",
+               "frames": [["/workspace/app.py", 20]]}
+    new_dyn = dynamic_findings_from_evidence([ev_item], [], fake_cfg)
+    expect(len(new_dyn) == 1 and new_dyn[0].rule_id == "dynamic/sql_injection"
+           and new_dyn[0].cwe_ids == ["CWE-89"]
+           and new_dyn[0].status == VulnerabilityStatus.DYNAMIC_CONFIRMED,
+           "动态独立发现未生成正确 Finding")
+    exist_ev = Finding(id="ex-1", tool=ToolName.CODEQL, rule_id="py/sql-injection",
+                       category="sql_injection", cwe_ids=["CWE-89"], message="m",
+                       file_path=str(Path("D:/ws") / "app.py"),
+                       location=Location(file_path=str(Path("D:/ws") / "app.py"),
+                                         start_line=20, end_line=20),
+                       severity=Severity.HIGH)
+    expect(not dynamic_findings_from_evidence([ev_item], [exist_ev], fake_cfg),
+           "动态独立发现未与已有 Finding 去重")
+
     # 16) sqlite3 代理打点（C 类型不可赋值 → 包装 connect + 代理 execute）
     from modules.dynamic_verification.import_hook import SinkPatcherFinder
     from modules.dynamic_verification.track_a import SinkCallTracker

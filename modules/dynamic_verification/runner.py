@@ -32,7 +32,8 @@ from config import Config
 from models import (ConfidenceLevel, Finding, Location, Severity, ToolName,
                     VulnerabilityStatus)
 from modules.dynamic_verification.entry_driver import EntryDriver
-from modules.dynamic_verification.evidence import attribute_finding, build_poc
+from modules.dynamic_verification.evidence import (attribute_finding, build_poc,
+                                                   dynamic_findings_from_evidence)
 from modules.dynamic_verification.sandbox import DockerExecutor, decide_deployment
 
 logger = logging.getLogger("opensoft_detect.dynamic_verification")
@@ -310,6 +311,28 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
                         dynamic.get("skip_reason") or dynamic.get("detail", "")[:60])
 
     _write_pocs(candidates, results, config)
+    # P1：动态独立发现——强证据（track_b）且不与已有 Finding 重合 → 新增 Finding + PoC
+    raw_evidence: list[dict[str, Any]] = []
+    for f, dyn in zip(candidates, results):
+        ev_all = dyn.pop("_all_evidence", None)
+        if not isinstance(ev_all, list) or not ev_all:
+            continue
+        base_params = dyn.get("params_used") or {}
+        framework = dyn.get("framework", "")
+        for e in ev_all:
+            if isinstance(e, dict):
+                item = dict(e)
+                item["_framework"] = framework
+                item["_params"] = base_params
+                raw_evidence.append(item)
+    if raw_evidence:
+        new_findings = dynamic_findings_from_evidence(raw_evidence, findings, config)
+        if new_findings:
+            findings.extend(new_findings)
+            new_recs = [f.metadata["dynamic"] for f in new_findings]
+            _write_pocs(new_findings, new_recs, config)
+            logger.info("动态独立发现新增 %d 条 Finding（证据：track_b sink 命中）",
+                        len(new_findings))
     _store_confirmed_to_kb(config, findings, confirmed_ids)
 
     # 路线级 DAST 小扫描（不依赖静态发现）：目前只做"缺鉴权"，产新 Finding
@@ -482,6 +505,7 @@ def _handle_one(finding: Finding,
            "method": hit_ev.get("method", ""),
            "params_used": {str(k): str(v) for k, v in (pre_params or {}).items()},
            "evidence": matched_ev[:10],
+           "_all_evidence": result.get("evidence") if isinstance(result.get("evidence"), list) else None,
            "auth_bypass_hit": auth_hit,
            "routes_tried": result.get("routes_tried", 0),
            "probe_tail": stdout[-600:]}

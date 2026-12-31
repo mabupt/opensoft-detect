@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:  # 仅类型标注；避免探针内提前 import 宿主机 models 遮蔽被测应用同名模块
@@ -185,6 +186,109 @@ def evidence_matches_finding(ev: dict[str, Any], finding: Finding,
                 and abs(fline - f_line) <= 6:
             return True
     return False
+
+
+#: 动态独立发现：sink 类别 -> (CWE, 严重程度)
+_DYNAMIC_SINK_CWE: dict[str, tuple[str, str]] = {
+    "sql_injection": ("CWE-89", "high"),
+    "code_injection": ("CWE-95", "high"),
+    "deserialization": ("CWE-502", "high"),
+    "cmd_injection": ("CWE-78", "high"),
+    "ssrf": ("CWE-918", "high"),
+    "path_traversal": ("CWE-22", "high"),
+    "ssti": ("CWE-1336", "high"),
+    "xxe": ("CWE-611", "high"),
+    "weak_hash": ("CWE-327", "medium"),
+}
+
+
+def _container_to_host(container_file: str, config: Any) -> str:
+    """容器内路径 -> 宿主机路径（/workspace 对应 workspace_root；/target 对应 target）。"""
+    f = _norm(container_file)
+    try:
+        if f.startswith("/workspace/"):
+            return str(Path(config.paths.workspace_root) / f[len("/workspace/"):])
+        if f.startswith("/target/"):
+            return str(Path(config.target) / f[len("/target/"):])
+    except Exception:  # noqa: BLE001
+        pass
+    return f
+
+
+def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
+                                   existing: list[Any], config: Any) -> list[Any]:
+    """P1：从探针证据中生成**独立于静态告警**的动态 Finding。
+
+    只接受强证据：track_b（canary 从请求输入到达 sink）> 0、路由非空、sink 属于已知家族；
+    与已有 Finding（文件+行号±10+类别兼容）重合的不再重复产出。
+
+    :param evidence_items: 各探针 evidence 条目（可带 _framework/_params 附加键）。
+    :param existing: 已有 Finding 列表（用于去重）。
+    :param config: 全局配置（路径换算）。
+    :return: 新 Finding 列表。
+    """
+    from models import (ConfidenceLevel, Finding, Location, Severity,
+                        ToolName, VulnerabilityStatus)
+    seen: set[tuple[str, int, str, str, str]] = set()
+    out: list[Any] = []
+    for ev in evidence_items:
+        try:
+            if int(ev.get("tainted") or 0) <= 0:
+                continue
+            sink = str(ev.get("sink") or "")
+            cat = _SINK_FAMILY.get(sink)
+            route = str(ev.get("route") or "")
+            method = str(ev.get("method") or "")
+            if not cat or not route or cat not in _DYNAMIC_SINK_CWE:
+                continue
+            host_file = _container_to_host(str(ev.get("file") or ""), config)
+            line = int(ev.get("line") or 0)
+            if not host_file or host_file.startswith("/"):
+                continue
+            key = (host_file, line, sink, route, method)
+            if key in seen:
+                continue
+            # 与已有 Finding 去重（文件+行号±15+类别兼容）
+            dup = False
+            for f in existing:
+                if evidence_matches_finding(ev, f, line_tol=15,
+                                            cats=_finding_categories(f)):
+                    dup = True
+                    break
+            if dup:
+                continue
+            seen.add(key)
+            cwe, sev_name = _DYNAMIC_SINK_CWE[cat]
+            severity = Severity.HIGH if sev_name == "high" else Severity.MEDIUM
+            rule_id = f"dynamic/{cat}"
+            dyn = {
+                "verdict": "confirmed", "evidence": "dynamic-sink",
+                "sink": sink, "sink_category": cat, "route": route, "method": method,
+                "params_used": dict(ev.get("_params") or {}),
+                "framework": str(ev.get("_framework") or ""),
+                "track_a": int(ev.get("hits") or 0),
+                "track_b": int(ev.get("tainted") or 0),
+                "policy": int(ev.get("policy") or 0),
+                "attribution": "dynamic_only",
+                "evidence_detail": [ev],
+            }
+            f = Finding(
+                id=f"DYNAMIC@{host_file}@{rule_id}@{line}",
+                tool=ToolName.DYNAMIC, rule_id=rule_id,
+                rule_name=f"Dynamic {cat} (sink: {sink})",
+                severity=severity,
+                message=(f"动态探针在 {method} {route} 触发 sink {sink}：请求输入（canary）"
+                         f"到达危险调用 {Path(host_file).name}:{line}（track_b 强证据）。"),
+                cwe_ids=[cwe], file_path=host_file,
+                location=Location(file_path=host_file, start_line=line, end_line=line),
+                confidence=ConfidenceLevel.HIGH,
+                status=VulnerabilityStatus.DYNAMIC_CONFIRMED,
+                metadata={"test_status": "confirmed", "dynamic": dyn},
+            )
+            out.append(f)
+        except Exception:  # noqa: BLE001 - 单条证据异常忽略
+            continue
+    return out
 
 
 def attribute_finding(finding: Finding, result: dict[str, Any]) -> dict[str, Any]:
