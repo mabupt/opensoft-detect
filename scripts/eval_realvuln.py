@@ -70,12 +70,18 @@ def _matches(finding: dict[str, Any], rel: str, line: int, cwes: set[str],
 
 
 def evaluate(gt: dict[str, Any], root: Path, findings_raw: Any,
-             include_deps: bool = False) -> dict[str, Any]:
+             include_deps: bool = False,
+             include_excluded: bool = False) -> dict[str, Any]:
     items: list[dict[str, Any]] = findings_raw.get("findings", findings_raw) \
         if isinstance(findings_raw, dict) else findings_raw
     findings: list[dict[str, Any]] = []
     for f in items:
         if not include_deps and str(f.get("tool", "")).lower() == "pip_audit":
+            continue
+        # 最终报告中的 LLM/动态排除项（excluded / false_positive）不计入预测，除非显式要求
+        if not include_excluded and (
+                str(f.get("status", "")).lower() == "false_positive"
+                or str(f.get("confidence", "")).lower() == "excluded"):
             continue
         rel = _norm_rel(f.get("file_path", ""), root)
         loc = f.get("location") or {}
@@ -162,10 +168,13 @@ def main() -> int:
     ap.add_argument("--findings", required=True)
     ap.add_argument("--out", default="")
     ap.add_argument("--include-deps", action="store_true")
+    ap.add_argument("--include-excluded", action="store_true",
+                    help="把 LLM/动态排除的 false_positive 也计入预测（默认不计）")
     args = ap.parse_args()
     gt = json.loads(Path(args.gt).read_text(encoding="utf-8"))
     raw = json.loads(Path(args.findings).read_text(encoding="utf-8"))
-    res = evaluate(gt, Path(args.root), raw, include_deps=args.include_deps)
+    res = evaluate(gt, Path(args.root), raw, include_deps=args.include_deps,
+                   include_excluded=args.include_excluded)
     line = (f"[{res['repo_id']}] findings={res['findings_total']} "
             f"TP={res['tp']} FN={res['fn']} FP={res['fp']} (trap {res['fp_trap']} + "
             f"unmatched {res['fp_unmatched']}) TN={res['tn']} | "
