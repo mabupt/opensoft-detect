@@ -126,7 +126,9 @@ else:
     try:
         _spec.loader.exec_module(_mod)
     except Exception as _e:
-        print(json.dumps({"error": "import_failed", "detail": str(_e)[:400]}))
+        import traceback as _tb
+        print(json.dumps({"error": "import_failed",
+                          "detail": (str(_e)[:300] + " | " + _tb.format_exc()[-700:])[:1000]}))
         sys.exit(0)
 
 # ---- 3) 找 Flask 实例并驱动路由 ----

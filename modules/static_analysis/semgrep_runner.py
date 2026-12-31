@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 from pathlib import Path
 
 from config import ToolConfig
@@ -38,11 +37,9 @@ class SemgrepRunner(AnalyzerBase):
     tool: ToolName = ToolName.SEMGREP
 
     def is_available(self) -> bool:
-        """检测 semgrep 是否在本机 PATH 中。
-
-        :return: True 表示可运行。
-        """
-        if not shutil.which(self.tool_cfg.semgrep_bin):
+        """检测 semgrep 是否可运行（PATH 或当前解释器同环境）。"""
+        from modules.static_analysis.base import resolve_tool_bin
+        if not resolve_tool_bin(self.tool_cfg.semgrep_bin):
             logger.warning("Semgrep 未安装（找不到可执行文件：%s），该引擎将被跳过。",
                            self.tool_cfg.semgrep_bin)
             return False
@@ -68,9 +65,11 @@ class SemgrepRunner(AnalyzerBase):
             logger.warning("scan_scope 为空，Semgrep 无需扫描。")
             return []
 
+        from modules.static_analysis.base import resolve_tool_bin
+        semgrep_exe = resolve_tool_bin(self.tool_cfg.semgrep_bin) or self.tool_cfg.semgrep_bin
         config_flags: list[str] = self._config_flags()
         base_cmd: list[str] = [
-            self.tool_cfg.semgrep_bin, "scan",
+            semgrep_exe, "scan",
             "--json", "--no-git-ignore", "--metrics=off", "--no-rewrite-rule-ids",
             # 2.0：让 taint 规则在 JSON 里输出 dataflow_trace（source→sink 路径），
             # 这是给 LLM 的最强证据之一；不开启则该字段不存在。

@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import shutil
 import urllib.request
 from pathlib import Path
 from typing import Optional
@@ -42,11 +41,9 @@ class DepChecker(AnalyzerBase):
     tool: ToolName = ToolName.PIP_AUDIT
 
     def is_available(self) -> bool:
-        """检测 pip-audit 是否在本机 PATH 中。
-
-        :return: True 表示可运行。
-        """
-        if not shutil.which(self.tool_cfg.pip_audit_bin):
+        """检测 pip-audit 是否可运行（PATH 或当前解释器同环境）。"""
+        from modules.static_analysis.base import resolve_tool_bin
+        if not resolve_tool_bin(self.tool_cfg.pip_audit_bin):
             logger.warning("pip-audit 未安装（找不到可执行文件：%s），该引擎将被跳过。",
                            self.tool_cfg.pip_audit_bin)
             return False
@@ -199,8 +196,10 @@ class DepChecker(AnalyzerBase):
         if cached is not None:
             logger.info("pip-audit 命中本地缓存：%s", dep_file.name)
             return parse_pip_audit_json(cached, dep_file=str(dep_file))
+        from modules.static_analysis.base import resolve_tool_bin
+        pip_audit_exe = resolve_tool_bin(self.tool_cfg.pip_audit_bin) or self.tool_cfg.pip_audit_bin
         cmd = [
-            self.tool_cfg.pip_audit_bin, "-r", str(dep_file),
+            pip_audit_exe, "-r", str(dep_file),
             "--format", "json",
             "--progress-spinner", "off",
         ]

@@ -7,12 +7,41 @@
 
 from __future__ import annotations
 
+import shutil
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional
 
 from config import ToolConfig
 from models import Finding, ToolName
+
+
+def resolve_tool_bin(name: str) -> Optional[str]:
+    """定位外部工具可执行文件：显式路径 > PATH > 当前解释器同环境 Scripts 目录。
+
+    最后一级用于"未激活 venv、直接调用 venv 内 python.exe"的场景：此时 PATH 不含
+    该环境的 Scripts 目录，semgrep/bandit/pip-audit 明明装在同一环境里却找不到。
+
+    :param name: 工具名（如 ``semgrep``）或显式路径。
+    :return: 可执行文件路径；找不到返回 None。
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    if p.is_file():
+        return str(p.resolve())
+    found = shutil.which(raw)
+    if found:
+        return found
+    exe_dir = Path(sys.executable).resolve().parent
+    cands = [raw] if raw.lower().endswith((".exe", ".bat", ".cmd")) else [raw, raw + ".exe"]
+    for c in cands:
+        cand = exe_dir / c
+        if cand.is_file():
+            return str(cand)
+    return None
 
 
 class AnalyzerBase(ABC):

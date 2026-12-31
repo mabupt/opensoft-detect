@@ -75,6 +75,37 @@ class _Any(BaseException):
     def __str__(self) -> str:
         return ""
 
+    # ---- 数值/比较兜底：缺包对象被当数值参与判断（如 fd >= 0）时不抛 TypeError ----
+    def __ge__(self, other: Any) -> bool:
+        return False
+
+    def __gt__(self, other: Any) -> bool:
+        return False
+
+    def __le__(self, other: Any) -> bool:
+        return False
+
+    def __lt__(self, other: Any) -> bool:
+        return False
+
+    def __eq__(self, other: Any) -> bool:
+        return isinstance(other, _Any)
+
+    def __ne__(self, other: Any) -> bool:
+        return not isinstance(other, _Any)
+
+    def __hash__(self) -> int:
+        return 0
+
+    def __int__(self) -> int:
+        return 0
+
+    def __index__(self) -> int:
+        return 0
+
+    def __float__(self) -> float:
+        return 0.0
+
     # ---- 被误当"类型/类"使用时的退化钩子（否则抛 TypeError）----
     def __mro_entries__(self, bases: Any) -> tuple:
         """作为类基类时**整体丢弃**该基类（``class X(<missing>.Cls)`` 不炸）。
@@ -108,6 +139,7 @@ class _StubLoader(Loader):
 
         mod.__dict__["__getattr__"] = _getattr
         mod.__dict__["__path__"] = []          # 允许子模块导入
+        mod.__dict__["__opensoft_stub__"] = True
         STUBBED.append(spec.name)
         return mod
 
@@ -129,6 +161,13 @@ class PermissiveStubFinder(MetaPathFinder):
         # 顶层内部模块（本工程/标准前置）不伪造：交由导入系统报真实错误
         if fullname.split(".")[0] in ("modules", "__main__"):
             return None
+        # 已加载的真实顶级模块下缺失的名字（如 from collections import Container）：
+        # 不伪造子模块，否则 IMPORT_FROM 拿到的是占位模块（不能当类基类）；
+        # 让 from-import 失败后由 install_import_fallback 的属性回退返回 _Any 处理。
+        if "." in fullname:
+            top_mod = sys.modules.get(fullname.split(".", 1)[0])
+            if top_mod is not None and not top_mod.__dict__.get("__opensoft_stub__"):
+                return None
         # 关键：排在我们**之后**的 finder 优先（见 _claimed_by_later_finder 的说明）
         if self._claimed_by_later_finder(fullname, path, target):
             return None
@@ -191,10 +230,18 @@ def install_attr_fallback_for(module: ModuleType) -> None:
     d = getattr(module, "__dict__", None)
     if not isinstance(d, dict):
         return
-    if "__getattr__" in d or d.get("__opensoft_attr_fallback__"):
+    if d.get("__opensoft_attr_fallback__"):
         return
+    existing = d.get("__getattr__")
 
     def _getattr(name: str) -> Any:  # PEP 562
+        if callable(existing):
+            try:
+                return existing(name)
+            except AttributeError:
+                pass
+            except Exception:  # noqa: BLE001 - 原 __getattr__ 出错也回落占位
+                pass
         STUBBED.append(f"{getattr(module, '__name__', '?')}.{name}")
         return _Any()
 
@@ -232,21 +279,46 @@ def install_import_fallback() -> None:
 
     _orig_import = _builtins.__import__
 
+    def _finish_import(mod: Any, fromlist: Any) -> Any:
+        """导入成功后的兜底：仅对缺属性的 from-import / 少量已知移除过属性的标准库装占位。
+
+        不全局给所有模块装 __getattr__（会破坏 ``from _ast import *`` 等依赖真实
+        ``__all__`` 语义的导入）。
+        """
+        if isinstance(mod, ModuleType):
+            top = getattr(mod, "__name__", "").split(".", 1)[0]
+            if top in ("inspect", "collections"):
+                install_attr_fallback_for(mod)
+        if fromlist:
+            for item in fromlist:
+                if item == "*":
+                    continue
+                try:
+                    getattr(mod, item)
+                except Exception:  # noqa: BLE001 - 缺属性 → 装占位后 IMPORT_FROM 即可成功
+                    install_attr_fallback_for(mod)
+                    break
+        return mod
+
     def _import(name: str, globals_: Any = None, locals_: Any = None,
                 fromlist: Any = (), level: int = 0) -> Any:
         try:
-            return _orig_import(name, globals_, locals_, fromlist, level)
-        except ImportError:
+            mod = _orig_import(name, globals_, locals_, fromlist, level)
+        except (ImportError, AttributeError):
             if not fromlist:
                 raise
             abs_name = _resolve_abs_name(name, globals_, level) or name
             if abs_name.split(".")[0] in ("modules", "__main__"):
                 raise
-            mod = sys.modules.get(abs_name)
-            if mod is None:
+            target_mod = sys.modules.get(abs_name)
+            if target_mod is None:
                 raise
-            install_attr_fallback_for(mod)
-            return _orig_import(name, globals_, locals_, fromlist, level)
+            install_attr_fallback_for(target_mod)
+            try:
+                mod = _orig_import(name, globals_, locals_, fromlist, level)
+            except (ImportError, AttributeError):
+                raise
+        return _finish_import(mod, fromlist)
 
     _builtins.__import__ = _import
     _import_fallback_installed = True

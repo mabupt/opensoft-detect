@@ -13,7 +13,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
-import shutil
 import sys
 from pathlib import Path
 from typing import Optional
@@ -51,7 +50,8 @@ class BanditRunner(AnalyzerBase):
 
     def _prefix(self) -> Optional[list[str]]:
         """返回调用 bandit 的命令前缀。"""
-        exe = shutil.which(self.tool_cfg.bandit_bin)
+        from modules.static_analysis.base import resolve_tool_bin
+        exe = resolve_tool_bin(self.tool_cfg.bandit_bin)
         if exe:
             return [exe]
         if importlib.util.find_spec("bandit") is not None:
