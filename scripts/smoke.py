@@ -319,6 +319,12 @@ def check_key_functions() -> list[str]:
         expect(ent.get("kind") == "flask"
                and str(ent.get("app_file", "")).endswith("app.py"),
                "Flask Blueprint 入口识别异常")
+        flask_script = EntryDriver().build_probe_script(
+            f_bp, Path("."), None, app_file=ent.get("app_file"),
+            params={"q": "__OSD_CANARY_7f3a__"})
+        expect("PARAMS = " in flask_script and "__OSD_CANARY_7f3a__" in flask_script
+               and "_qs.update(PARAMS or {})" in flask_script,
+               "Flask 探针参数注入异常")
 
     # 14) P4：动态反馈成功参数写入 memory（dynamic hints）
     with tempfile.TemporaryDirectory() as td:

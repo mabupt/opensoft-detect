@@ -116,6 +116,7 @@ if _app is None or not hasattr(_app, "test_client"):
     sys.exit(0)
 
 _client = _app.test_client()
+PARAMS = @@PARAMS@@
 # 预构造载荷：若模块定义 User 之类，则给反序列化端点一个合法 pickle 载荷
 _payload = None
 try:
@@ -137,13 +138,16 @@ for _rule in _app.url_map.iter_rules():
     for _m in allowed:
         try:
             if _m == "POST":
-                _client.post(_path, data={"username": "probe",
-                                          "serialized_data": _payload or "x",
-                                          "comment": "x", "name": "x", "val": "x",
-                                          "cmd": "__OSD_CANARY_7f3a__"})
+                _form = {"username": "probe", "serialized_data": _payload or "x",
+                         "comment": "x", "name": "x", "val": "x",
+                         "cmd": "__OSD_CANARY_7f3a__"}
+                _form.update(PARAMS or {})
+                _client.post(_path, data=_form)
             else:
-                _client.get(_path, query_string={"id": "1", "name": "x", "cmd": "__OSD_CANARY_7f3a__",
-                                                 "url": "http://127.0.0.1:1/"})
+                _qs = {"id": "1", "name": "x", "cmd": "__OSD_CANARY_7f3a__",
+                       "url": "http://127.0.0.1:1/"}
+                _qs.update(PARAMS or {})
+                _client.get(_path, query_string=_qs)
             out["routes_tried"] += 1
         except Exception:
             pass
@@ -1003,7 +1007,8 @@ class EntryDriver:
 
     def build_probe_script(self, finding: Finding, workspace_root: Path,
                            target_root: Optional[Path] = None,
-                           app_file: Optional[str] = None) -> str:
+                           app_file: Optional[str] = None,
+                           params: Optional[dict[str, str]] = None) -> str:
         """为 Flask 候选生成探针脚本源码。
 
         :param finding: Flask 候选 Finding。
@@ -1011,11 +1016,14 @@ class EntryDriver:
             换算为容器内路径。
         :param target_root: 被测工程根（仓库外目标时用于路径换算）。
         :param app_file: Blueprint 应用的实际入口文件（省略时用 finding 所在文件）。
+        :param params: 请求参数覆盖（LLM/反馈闭环给出）。
         :return: 脚本源码。
         """
         container_path: str = self._to_container(
             Path(app_file or finding.file_path), workspace_root, target_root)
-        return _FLASK_PROBE_TEMPLATE.replace("@@FILE@@", json.dumps(container_path))
+        return (_FLASK_PROBE_TEMPLATE
+                .replace("@@FILE@@", json.dumps(container_path))
+                .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()})))
 
     def build_django_probe(self, finding: Finding, workspace_root: Path,
                            entry: dict[str, Any]) -> str:

@@ -401,7 +401,8 @@ def _handle_one(finding: Finding,
         timeout = 300
     elif kind == "flask":
         script = driver.build_probe_script(finding, config.paths.workspace_root,
-                                           config.target, app_file=entry.get("app_file"))
+                                           config.target, app_file=entry.get("app_file"),
+                                           params=(pre_params or {}))
         pip: list[str] = ["flask"]
         timeout: int = 120
     elif http_mode:
@@ -557,9 +558,14 @@ def _run_feedback_loop(candidates: list[Finding], results: list[dict[str, Any]],
                 stats["budget_exhausted"] = True
             return
         entry, params = prep.get(finding.id, (None, None))
+        if entry is None:
+            try:
+                entry = driver.detect(finding)
+            except Exception:  # noqa: BLE001
+                entry = {"kind": "unsupported"}
         kind = str((entry or {}).get("kind") or "")
-        # 只有 django(HTTP 模式)/fastapi 的探针支持按参数重放
-        if not (kind == "fastapi" or (kind == "django" and http_mode)):
+        # Flask / FastAPI / Django(HTTP 模式) 的探针均支持按参数重放
+        if not (kind in ("fastapi", "flask") or (kind == "django" and http_mode)):
             return
         hint_key = hashlib.sha1(
             f"{finding.rule_id}|{finding.category}".encode()).hexdigest()[:16]

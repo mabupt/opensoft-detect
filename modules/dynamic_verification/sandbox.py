@@ -234,7 +234,10 @@ class DockerExecutor:
         created_copies: list[Path] = []
         try:
             import docker.types as dt
-            mounts = [dt.Mount("/workspace", str(mount_root.resolve()), type="bind")]
+            # 工作区整体只读挂载：探针只能读取代码/模块，禁止往宿主仓库任意位置写文件；
+            # 被测工程通过下方的可写副本覆盖挂载（嵌套挂载优先级更高）允许被漏洞利用写入。
+            mounts = [dt.Mount("/workspace", str(mount_root.resolve()), type="bind",
+                               read_only=True)]
             # 被测工程改用副本覆盖挂载：探针里的漏洞利用写入只落到副本
             for p in (protect or []):
                 pr = Path(p).resolve()
