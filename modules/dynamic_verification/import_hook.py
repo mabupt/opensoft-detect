@@ -248,10 +248,11 @@ class SinkPatcherFinder:
                 continue
             for attr, orig in attrs.items():
                 try:
-                    if attr.endswith(".__init__"):
-                        cls = getattr(obj, attr[: -len(".__init__")], None)
+                    if attr.endswith(".__init__") or attr.endswith(".__new__"):
+                        _suffix = ".__init__" if attr.endswith(".__init__") else ".__new__"
+                        cls = getattr(obj, attr[: -len(_suffix)], None)
                         if cls is not None:
-                            setattr(cls, "__init__", orig)
+                            setattr(cls, _suffix[1:], orig)
                     else:
                         setattr(obj, attr, orig)
                 except Exception:  # noqa: BLE001
@@ -346,11 +347,21 @@ class SinkPatcherFinder:
                     continue
                 try:
                     if isinstance(orig, type):
-                        # 类：只补 __init__（保留类身份，避免破坏 isinstance/子类化，
-                        # 如 subprocess.Popen 被框架继承）
-                        init = orig.__init__
-                        backup.setdefault(f"{attr}.__init__", init)
-                        setattr(orig, "__init__", self._wrap(attr, init))
+                        # 类：保留类身份；优先包装自有 __init__；无自有 __init__ 时
+                        # 包装自有 __new__（如 jinja2.Template）；两者都无则跳过，
+                        # 否则会把 object.__init__ 当入口导致 TypeError。
+                        _own = getattr(orig, "__dict__", {})
+                        if "__init__" in _own:
+                            init = orig.__init__
+                            backup.setdefault(f"{attr}.__init__", init)
+                            setattr(orig, "__init__", self._wrap(attr, init))
+                        elif "__new__" in _own:
+                            new_desc = _own.get("__new__")
+                            new_fn = getattr(orig, "__new__")
+                            backup.setdefault(f"{attr}.__new__", new_desc)
+                            setattr(orig, "__new__", staticmethod(self._wrap(attr, new_fn)))
+                        else:
+                            continue
                     else:
                         backup.setdefault(attr, orig)
                         setattr(obj, attr, self._wrap(attr, orig))

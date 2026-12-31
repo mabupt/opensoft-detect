@@ -34,6 +34,17 @@ logger = logging.getLogger("opensoft_detect.dynamic_verification.entry_driver")
 
 #: Flask 应用标记（Flask(__name__) 或 Flask("name")）
 _FLASK_MARKER = re.compile(r"Flask\(\s*")
+#: connexion（OpenAPI）包装的 Flask 应用标记：connexion.App(...) 底层持有 Flask app
+_CONNEXION_MARKER = re.compile(r"connexion\.App\s*\(|from\s+connexion\s+import\s+App")
+
+
+def _is_flask_app_source(text: str) -> bool:
+    """文件是否定义 Flask 应用或 connexion.OpenAPI 包装的 Flask 应用。"""
+    if _FLASK_MARKER.search(text):
+        return True
+    if _CONNEXION_MARKER.search(text) and "flask" in text.lower():
+        return True
+    return False
 
 #: 探针脚本模板（@@FILE@@ 会被替换为应用文件绝对路径；避免 f-string 大括号地狱）
 _FLASK_PROBE_TEMPLATE = r'''import sys, os, base64, json, importlib.util
@@ -168,8 +179,25 @@ if _mod is None:
                                          + (" || pkg: " + _pkg_err if _pkg_err else ""))[:1500]}))
             sys.exit(0)
 
-# ---- 3) 找 Flask 实例并驱动路由 ----
-_app = getattr(_mod, "app", None)
+# ---- 3) 找 Flask 实例并驱动路由（兼容 connexion.App 等 .app 包装）----
+def _find_flask_app(_m):
+    _cands = []
+    for _n in ("app", "vuln_app", "application"):
+        _v = getattr(_m, _n, None)
+        if _v is not None:
+            _cands.append(_v)
+    _cands.extend(vars(_m).values())
+    for _v in _cands:
+        try:
+            if hasattr(_v, "test_client") and hasattr(_v, "url_map"):
+                return _v
+            _w = getattr(_v, "app", None)
+            if _w is not None and hasattr(_w, "test_client") and hasattr(_w, "url_map"):
+                return _w
+        except Exception:
+            continue
+    return None
+_app = _find_flask_app(_mod)
 out = {"track_a": 0, "track_b": 0, "routes_tried": 0}
 if _app is None or not hasattr(_app, "test_client"):
     print(json.dumps({"error": "no_flask_app", "detail": "未找到 Flask app 实例"}))
@@ -951,7 +979,7 @@ def detect_project_entry_flask(target: Path) -> Optional[dict[str, Any]]:
     cands.sort(key=lambda p: len(p.relative_to(target).parts))
     for p in cands:
         try:
-            if _FLASK_MARKER.search(p.read_text(encoding="utf-8", errors="ignore")):
+            if _is_flask_app_source(p.read_text(encoding="utf-8", errors="ignore")):
                 return {"root": str(p.parent), "app_file": str(p)}
         except OSError:
             continue
@@ -1370,7 +1398,7 @@ def _find_flask_app_file(file_path: Path) -> Optional[Path]:
             if p.resolve() == file_path.resolve():
                 continue
             try:
-                if _FLASK_MARKER.search(p.read_text(encoding="utf-8", errors="ignore")):
+                if _is_flask_app_source(p.read_text(encoding="utf-8", errors="ignore")):
                     return p
             except OSError:
                 continue
@@ -1398,11 +1426,11 @@ class EntryDriver:
             return {"kind": "unsupported", "reason": f"读取失败 {exc}"}
 
         # Flask 优先
-        if "from flask import" in text and _FLASK_MARKER.search(text):
+        if "from flask import" in text and _is_flask_app_source(text):
             return {"kind": "flask", "file_path": str(file_path.resolve())}
-        # Flask 路由子模块（Blueprint 或 `from app import app` + @app.route），
-        # 应用实例在上级文件，向上定位真正的 Flask 入口
-        if "flask" in text.lower() and ("Blueprint(" in text or ".route(" in text):
+        # Flask 路由/视图子模块（Blueprint / @app.route / connexion OpenAPI 视图），
+        # 应用实例在上级或同工程文件，向上定位真正的 Flask 入口
+        if "flask" in text.lower() or "connexion" in text.lower():
             app_file = _find_flask_app_file(file_path)
             if app_file is not None:
                 return {"kind": "flask", "file_path": str(file_path.resolve()),

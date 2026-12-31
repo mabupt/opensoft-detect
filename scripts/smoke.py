@@ -565,6 +565,10 @@ def check_key_functions() -> list[str]:
     from modules.dynamic_verification.import_hook import DEFAULT_ENABLED_SINKS
     expect("unsafe_load" in DEFAULT_ENABLED_SINKS,
            "yaml.unsafe_load 应默认启用动态打点")
+    from modules.dynamic_verification.entry_driver import _is_flask_app_source
+    expect(_is_flask_app_source(
+        "import connexion\nfrom flask import jsonify\nvuln_app = connexion.App(__name__)\n"),
+        "connexion.OpenAPI 包装的 Flask 应用应被识别")
 
     # 15.9) 动态独立发现（P1）：强证据 + 未与已有 Finding 重合 → 新增 DYNAMIC Finding
     from types import SimpleNamespace
