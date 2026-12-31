@@ -495,6 +495,17 @@ def check_key_functions() -> list[str]:
     expect(bool(dast_fs) and dast_fs[0].metadata["dynamic"].get("framework") == "flask"
            and dast_fs[0].metadata["dynamic"]["request"]["params"]["q"] == "<m>",
            "DAST XSS Finding 缺少 PoC 所需字段")
+    from modules.dynamic_verification.entry_driver import EntryDriver
+    _dast_data = EntryDriver.parse_dast_full(
+        '{"dast_xss":[{"route":"/x"}],"routes_tried":1}')
+    _replay = {"route": "/x", "method": "GET", "params": {"q": "<m>"},
+               "rule": "dast/reflected-xss", "marker": "<m>"}
+    _s_dast = EntryDriver().build_dast_probe(
+        {"root": "D:/tmp", "settings": "s.settings"}, ROOT, replay=_replay)
+    expect(_dast_data.get("routes_tried") == 1
+           and _dast_data["xss"][0]["route"] == "/x"
+           and "@@REPLAY@@" not in _s_dast and "'/x'" in _s_dast,
+           "DAST 单请求复验模板/输出解析异常")
     # LLM 参数清洗：拒绝伪键、自动补 canary、邮箱保留合法格式
     from modules.dynamic_verification.runner import _CANARY, _sanitize_llm_params
     sp = _sanitize_llm_params({"search": "' OR 1=1", "__path__": "x", "cookie:a": "y",

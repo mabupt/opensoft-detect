@@ -602,6 +602,7 @@ _DAST_PROBE_TEMPLATE = r'''import sys, os, json, threading, time
 
 WORKSPACE = "/workspace"
 _ROOT = @@ROOT@@
+REPLAY = @@REPLAY@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
@@ -693,6 +694,47 @@ try:
     _base = _anon.get(BASE + "/", allow_redirects=False, timeout=8).text
 except Exception:
     _base = ""
+if REPLAY:
+    _rr = str(REPLAY.get("route") or "/")
+    _rm = str(REPLAY.get("method") or "GET").upper()
+    _rp = {str(k): str(v) for k, v in (REPLAY.get("params") or {}).items()}
+    _rule = str(REPLAY.get("rule") or "")
+    _marker = str(REPLAY.get("marker") or "")
+    if not _marker:
+        _marker = next((v for v in _rp.values() if "<" in v), "")
+    _outr = {"dast_missing_auth": [], "dast_xss": [], "dast_csrf": [], "routes_tried": 1}
+    if _rule == "dast/reflected-xss" and _marker:
+        try:
+            _resp = (_auth.post(BASE + _rr, data=_rp, timeout=8) if _rm == "POST"
+                     else _auth.get(BASE + _rr, params=_rp, timeout=8))
+            _ct = (_resp.headers.get("Content-Type") or "").lower()
+            if "html" in _ct and _marker in _resp.text:
+                _outr["dast_xss"].append({"route": _rr, "method": _rm,
+                                          "marker": _marker, "status": _resp.status_code})
+        except Exception:
+            pass
+    elif _rule == "dast/missing-auth":
+        try:
+            _ra = _auth.get(BASE + _rr, params=_rp, allow_redirects=False, timeout=8)
+            _rb = _anon.get(BASE + _rr, params=_rp, allow_redirects=False, timeout=8)
+            if (_ra.status_code == 200 and _rb.status_code == 200
+                    and _ra.text == _rb.text and len(_rb.text) >= 256
+                    and _rb.text.strip() != _base.strip()):
+                _outr["dast_missing_auth"].append(
+                    {"route": _rr, "auth_status": _ra.status_code,
+                     "anon_status": _rb.status_code, "len": len(_rb.text)})
+        except Exception:
+            pass
+    elif _rule == "dast/missing-csrf":
+        try:
+            _resp = _auth.post(BASE + _rr, data={"name": "x", "id": "1"}, timeout=8)
+            if _resp.status_code in (200, 301, 302):
+                _outr["dast_csrf"].append({"route": _rr, "status_no_token": _resp.status_code})
+        except Exception:
+            pass
+    print(json.dumps(_outr))
+    _srv.shutdown()
+    sys.exit(0)
 SKIP = ("login", "logout", "signup", "register", "static", "media", "admin",
         "favicon", "robots", "captcha", "password", "otp")
 _hits = []
@@ -959,6 +1001,7 @@ print(json.dumps(out))
 _FASTAPI_DAST_TEMPLATE = r'''import sys, os, json, importlib.util, uuid
 
 WORKSPACE = "/workspace"; _ROOT = @@ROOT@@
+REPLAY = @@REPLAY@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
@@ -983,6 +1026,23 @@ _hits = []
 if _app is not None:
     from fastapi.testclient import TestClient
     _c = TestClient(_app, raise_server_exceptions=False)
+    if REPLAY:
+        _rr = str(REPLAY.get("route") or "/")
+        _rm = str(REPLAY.get("method") or "GET").upper()
+        _rp = {str(k): str(v) for k, v in (REPLAY.get("params") or {}).items()}
+        _marker = str(REPLAY.get("marker") or "")
+        if not _marker:
+            _marker = next((v for v in _rp.values() if "<" in v), "")
+        _outr = {"dast_missing_auth": [], "dast_xss": [], "dast_csrf": [], "routes_tried": 1}
+        try:
+            _resp = (_c.post(_rr, data=_rp) if _rm == "POST" else _c.get(_rr, params=_rp))
+            if "html" in (_resp.headers.get("content-type") or "").lower() \
+                    and _marker and _marker in _resp.text:
+                _outr["dast_xss"].append({"route": _rr, "method": _rm,
+                                          "marker": _marker, "status": _resp.status_code})
+        except Exception:
+            pass
+        print(json.dumps(_outr)); raise SystemExit(0)
     _tag = "osdx" + uuid.uuid4().hex[:8]; _raw = "<" + _tag + ">"
     for _r in _app.routes:
         _methods = sorted(getattr(_r, "methods", None) or [])
@@ -1006,6 +1066,7 @@ print(json.dumps({"dast_missing_auth": [], "dast_xss": _hits[:50], "dast_csrf": 
 _FLASK_DAST_TEMPLATE = r'''import sys, os, json, uuid, importlib.util
 
 WORKSPACE = "/workspace"; _ROOT = @@ROOT@@
+REPLAY = @@REPLAY@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
@@ -1035,6 +1096,24 @@ _app = getattr(_mod, "app", None)
 _hits = []
 if _app is not None and hasattr(_app, "test_client"):
     _c = _app.test_client()
+    if REPLAY:
+        _rr = str(REPLAY.get("route") or "/")
+        _rm = str(REPLAY.get("method") or "GET").upper()
+        _rp = {str(k): str(v) for k, v in (REPLAY.get("params") or {}).items()}
+        _marker = str(REPLAY.get("marker") or "")
+        if not _marker:
+            _marker = next((v for v in _rp.values() if "<" in v), "")
+        _outr = {"dast_missing_auth": [], "dast_xss": [], "dast_csrf": [], "routes_tried": 1}
+        try:
+            _resp = (_c.post(_rr, data=_rp) if _rm == "POST"
+                     else _c.get(_rr, query_string=_rp))
+            if "html" in (_resp.headers.get("content-type") or "").lower() \
+                    and _marker and _marker in _resp.get_data(as_text=True):
+                _outr["dast_xss"].append({"route": _rr, "method": _rm,
+                                          "marker": _marker, "status": _resp.status_code})
+        except Exception:
+            pass
+        print(json.dumps(_outr)); raise SystemExit(0)
     _tag = "osdx" + uuid.uuid4().hex[:8]; _raw = "<" + _tag + ">"
     for _rule in _app.url_map.iter_rules():
         if "GET" not in (_rule.methods or set()):
@@ -1378,18 +1457,21 @@ class EntryDriver:
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
-    def build_dast_probe(self, entry: dict[str, Any], workspace_root: Path) -> str:
+    def build_dast_probe(self, entry: dict[str, Any], workspace_root: Path,
+                         replay: Optional[dict[str, Any]] = None) -> str:
         """生成"缺鉴权"路线级 DAST 探针脚本（与 findings 无关）。
 
         :param entry: detect() 的 django 条目（root/settings）。
         :param workspace_root: 仓库根（挂载为 /workspace）。
+        :param replay: 单请求复验规格 {route, method, params, rule, marker}；None 表示全量扫描。
         :return: 脚本源码。
         """
         root_abs = Path(entry["root"])
         cont_root: str = container_root_for(root_abs, workspace_root)
         return (_DAST_PROBE_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
-                .replace("@@SETTINGS@@", json.dumps(str(entry["settings"]))))
+                .replace("@@SETTINGS@@", json.dumps(str(entry["settings"])))
+                .replace("@@REPLAY@@", repr(replay or None)))
 
     @staticmethod
     def _to_container(path: Path, workspace_root: Path,
@@ -1440,38 +1522,44 @@ class EntryDriver:
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
-    def build_fastapi_dast(self, entry: dict[str, Any], workspace_root: Path) -> str:
+    def build_fastapi_dast(self, entry: dict[str, Any], workspace_root: Path,
+                           replay: Optional[dict[str, Any]] = None) -> str:
         """生成 FastAPI DAST（反射 XSS）探针。
 
         :param entry: detect() 的 fastapi 条目。
         :param workspace_root: 仓库根。
+        :param replay: 单请求复验规格；None 表示全量扫描。
         :return: 脚本源码。
         """
         cont_app = self._to_container(Path(entry["app_file"]), workspace_root, entry.get("root"))
         cont_root = container_root_for(Path(entry["root"]), workspace_root)
         return (_FASTAPI_DAST_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
-                .replace("@@APPFILE@@", json.dumps(cont_app)))
+                .replace("@@APPFILE@@", json.dumps(cont_app))
+                .replace("@@REPLAY@@", repr(replay or None)))
 
-    def build_flask_dast(self, entry: dict[str, Any], workspace_root: Path) -> str:
+    def build_flask_dast(self, entry: dict[str, Any], workspace_root: Path,
+                         replay: Optional[dict[str, Any]] = None) -> str:
         """生成 Flask DAST（反射 XSS）探针。
 
         :param entry: detect_project_entry_flask() 的条目（root/app_file）。
         :param workspace_root: 仓库根。
+        :param replay: 单请求复验规格；None 表示全量扫描。
         :return: 脚本源码。
         """
         cont_app = self._to_container(Path(entry["app_file"]), workspace_root, entry.get("root"))
         cont_root = container_root_for(Path(entry["root"]), workspace_root)
         return (_FLASK_DAST_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
-                .replace("@@APPFILE@@", json.dumps(cont_app)))
+                .replace("@@APPFILE@@", json.dumps(cont_app))
+                .replace("@@REPLAY@@", repr(replay or None)))
 
     @staticmethod
-    def parse_dast_full(stdout: str) -> dict[str, list[dict[str, Any]]]:
+    def parse_dast_full(stdout: str) -> dict[str, Any]:
         """解析 DAST 探针输出（三类：缺鉴权 / 反射 XSS / 缺 CSRF）。
 
         :param stdout: 容器输出。
-        :return: {"missing_auth":[...], "xss":[...], "csrf":[...]}。
+        :return: {"missing_auth":[...], "xss":[...], "csrf":[...], "routes_tried": int}。
         """
         for line in reversed((stdout or "").strip().splitlines()):
             if line.lstrip().startswith("{"):
@@ -1481,10 +1569,11 @@ class EntryDriver:
                         "missing_auth": list(data.get("dast_missing_auth") or []),
                         "xss": list(data.get("dast_xss") or []),
                         "csrf": list(data.get("dast_csrf") or []),
+                        "routes_tried": int(data.get("routes_tried") or 0),
                     }
                 except json.JSONDecodeError:
                     continue
-        return {"missing_auth": [], "xss": [], "csrf": []}
+        return {"missing_auth": [], "xss": [], "csrf": [], "routes_tried": 0}
 
     @staticmethod
     def parse_result(stdout: str) -> Optional[dict[str, Any]]:

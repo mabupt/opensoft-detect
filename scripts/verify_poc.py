@@ -47,12 +47,112 @@ def _finding_from_poc(poc: dict[str, Any]) -> Finding:
     )
 
 
+def _verify_dast(poc_path: Path, poc: dict[str, Any], timeout: int = 180) -> dict[str, Any]:
+    """DAST PoC 单请求复验：按记录的 route/method/params 重放并检查同一类 DAST 命中。"""
+    target = Path(str(poc.get("target") or ""))
+    if not target.is_dir():
+        return {"poc": str(poc_path), "poc_kind": "dast", "passed": False,
+                "reason": f"target 不存在：{target}"}
+    rule = str(poc.get("rule_id") or "")
+    framework = str(poc.get("framework") or "").lower()
+    entry: dict[str, Any] = dict(poc.get("entry") or {})
+    driver = EntryDriver()
+    if not entry:
+        if framework == "django":
+            from modules.dynamic_verification.entry_driver import detect_project_entry
+            entry = detect_project_entry(target) or {}
+        elif framework == "fastapi":
+            from modules.dynamic_verification.entry_driver import detect_project_entry_fastapi
+            entry = detect_project_entry_fastapi(target) or {}
+        else:
+            from modules.dynamic_verification.entry_driver import detect_project_entry_flask
+            entry = detect_project_entry_flask(target) or {}
+    if not entry:
+        return {"poc": str(poc_path), "poc_kind": "dast", "passed": False,
+                "reason": "无法定位应用入口"}
+    req = poc.get("request") if isinstance(poc.get("request"), dict) else {}
+    route = str(req.get("route") or poc.get("route") or "/")
+    method = str(req.get("method") or poc.get("method") or "GET").upper()
+    params = {str(k): str(v) for k, v in (req.get("params") or {}).items()}
+    marker = next((v for v in params.values() if "<" in v and ">" in v), "")
+    if not marker:
+        marker = next(iter(params.values()), "")
+    replay = {"route": route, "method": method, "params": params,
+              "rule": rule, "marker": marker}
+    cfg = Config(target=target.resolve(), dynamic_attempts=True)
+    ws = cfg.paths.workspace_root
+    kind = framework or str(entry.get("kind") or "")
+    if kind == "django":
+        script = driver.build_dast_probe(entry, ws, replay=replay)
+        pip: list[str] = []
+        run_timeout = max(timeout, 300)
+    elif kind == "fastapi":
+        script = driver.build_fastapi_dast(entry, ws, replay=replay)
+        pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
+        run_timeout = max(timeout, 180)
+        for dep in _app_requires(target):
+            if dep.lower() not in {p.lower() for p in pip}:
+                pip.append(dep)
+    elif kind == "flask":
+        script = driver.build_flask_dast(entry, ws, replay=replay)
+        pip = ["flask"]
+        run_timeout = min(timeout, 120)
+        for dep in _app_requires(target):
+            if dep.lower() not in {p.lower() for p in pip}:
+                pip.append(dep)
+    else:
+        return {"poc": str(poc_path), "poc_kind": "dast", "passed": False,
+                "reason": f"未知入口类型：{kind}"}
+    try:
+        from modules.dynamic_verification.provision import ensure_project_image
+        tag = ensure_project_image(target, cfg)
+        if tag:
+            cfg.docker.image = tag
+    except Exception:  # noqa: BLE001
+        pass
+    executor = DockerExecutor(cfg.docker)
+    if not executor.available():
+        return {"poc": str(poc_path), "poc_kind": "dast", "passed": False,
+                "reason": "docker 不可用"}
+    scratch = cfg.paths.output_dir / ".probe_tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    sp = scratch / f"verify_dast_{poc_path.stem}.py"
+    sp.write_text(script, encoding="utf-8")
+    res = executor.run_script(ws, sp, pip_install=pip, timeout=run_timeout,
+                              protect=[cfg.target])
+    stdout = (res.stdout or "") + (res.stderr or "")
+    data = EntryDriver.parse_dast_full(stdout)
+    routes_tried = int(data.get("routes_tried") or 0)
+    hits: list[dict[str, Any]] = []
+    if rule == "dast/reflected-xss":
+        hits = [h for h in data.get("xss") or []
+                if str(h.get("route") or "") == route
+                and (not h.get("method") or str(h.get("method")).upper() == method)]
+    elif rule == "dast/missing-auth":
+        hits = [h for h in data.get("missing_auth") or []
+                if str(h.get("route") or "") == route]
+    elif rule == "dast/missing-csrf":
+        hits = [h for h in data.get("csrf") or []
+                if str(h.get("route") or "") == route]
+    else:
+        hits = []
+    passed = bool(hits) and routes_tried == 1
+    reason = "" if passed else (
+        f"未复现 DAST 命中（rule={rule}，routes_tried={routes_tried}，"
+        f"probe_tail={stdout[-200:]!r}）")
+    return {
+        "poc": str(poc_path), "poc_kind": "dast", "finding_id": poc.get("finding_id"),
+        "passed": passed, "rule_id": rule, "expected_route": route,
+        "expected_method": method, "replayed_request": replay,
+        "routes_tried": routes_tried, "evidence": hits[:3], "reason": reason,
+    }
+
+
 def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
     """重放单个 PoC，返回验证结果字典。"""
     poc = json.loads(poc_path.read_text(encoding="utf-8"))
     if str(poc.get("poc_kind") or "") == "dast":
-        return {"poc": str(poc_path), "poc_kind": "dast", "passed": None,
-                "reason": "DAST route-level PoC：暂未支持单请求复验（PoC/证据已保存）"}
+        return _verify_dast(poc_path, poc, timeout=timeout)
     target = Path(str(poc.get("target") or ""))
     if not target.is_dir():
         return {"poc": str(poc_path), "passed": False, "reason": f"target 不存在：{target}"}

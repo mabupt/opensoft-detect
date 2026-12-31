@@ -21,7 +21,7 @@
   重合时生成 `DYNAMIC_CONFIRMED`；无候选时运行应用级路由扫描（Flask/FastAPI/Django）。
 - **单请求 PoC 与独立复验**：`output/pocs/<sha1>.json` + `index.json` 记录精确 request、
   route/method、参数、证据、attempts 与 stubbed；`scripts/verify_poc.py` 在沙箱副本重放单请求
-  并校验 `routes_tried == 1` 与归因证据。
+  并校验 `routes_tried == 1` 与归因证据；DAST PoC 同样支持单请求复验（缺鉴权 / 反射 XSS / 缺 CSRF）。
 - **反馈闭环与参数规划**：占位符 `__CAN__` 约束、攻击载荷模板、`_sanitize_llm_params` 参数清洗；
   `env_incompatible`（依赖/环境不兼容）不再触发反馈重试。
 - **动态上下文**：`output/dynamic_context.json`（运行期路由、skip_reasons、LLM-动态冲突、
@@ -58,7 +58,6 @@
 
 ### 已知限制
 
-- DAST Finding 的 PoC 复验暂返回 `skipped`（`verify_poc.py` 尚未覆盖 DAST）。
 - 跨线程（如 `aiosqlite`）证据文件位于 site-packages 时会被跳过，暂不能独立发现该类 SQLi。
 - 旧锁依赖工程（如 Flask 0.12/SQLAlchemy 1.1 在 Python 3.11）导入失败标为 `env_incompatible`，
   未做干净基础镜像重试。
