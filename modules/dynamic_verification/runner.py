@@ -706,9 +706,34 @@ def _store_confirmed_to_kb(config: Config, findings: list[Finding],
 # IO 辅助
 # ---------------------------------------------------------------------------
 
+def _dast_xss_findings(hits: list[dict[str, Any]], target: Path,
+                       framework: str) -> list[Finding]:
+    """把 DAST 反射 XSS 命中转为 Finding 列表。"""
+    out: list[Finding] = []
+    for h in hits:
+        route = str(h.get("route") or "")
+        if not route:
+            continue
+        out.append(Finding(
+            id=f"DAST@dast/reflected-xss@{route}", tool=ToolName.DYNAMIC,
+            rule_id="dast/reflected-xss", rule_name="Reflected XSS (DAST)",
+            severity=Severity.HIGH,
+            message=(f"{framework} 路由 {route}（{h.get('method')}）将带 HTML 元字符的"
+                     f"输入原样回显（marker={h.get('marker')}），存在反射型 XSS（CWE-79）。"),
+            cwe_ids=["CWE-79"], file_path=str(target) + route,
+            location=Location(file_path=str(target) + route, start_line=1, end_line=1),
+            confidence=ConfidenceLevel.HIGH,
+            status=VulnerabilityStatus.DYNAMIC_CONFIRMED,
+            metadata={"test_status": "confirmed",
+                      "dynamic": {"verdict": "confirmed",
+                                  "evidence": "dast/reflected-xss",
+                                  "route": route, "method": h.get("method")}}))
+    return out
+
+
 def _run_dast_scan(manifest: dict[str, Any], config: Config,
                    executor: DockerExecutor, scratch: Path) -> list[Finding]:
-    """路线级 DAST 缺鉴权扫描：枚举路由做 匿名 vs 已认证 差分，产出新 Finding。
+    """路线级 DAST 扫描：Django（缺鉴权/XSS/CSRF）、FastAPI/Flask（反射 XSS）。
 
     :param manifest: file_manifest.json。
     :param config: 全局配置。
@@ -717,47 +742,44 @@ def _run_dast_scan(manifest: dict[str, Any], config: Config,
     :return: 新增 Finding 列表。
     """
     from modules.dynamic_verification.entry_driver import (EntryDriver,
-                                                           detect_project_entry)
+                                                           detect_project_entry,
+                                                           detect_project_entry_fastapi,
+                                                           detect_project_entry_flask)
     target = Path(manifest.get("target") or ".").resolve()
     entry = detect_project_entry(target)
     driver = EntryDriver()
     if entry is None:
-        # 非 Django：尝试 FastAPI（DAST 目前只做反射 XSS）
-        from modules.dynamic_verification.entry_driver import detect_project_entry_fastapi
+        # 非 Django：尝试 FastAPI / Flask（DAST 只做反射 XSS）
         fe = detect_project_entry_fastapi(target)
-        if fe is None:
-            logger.info("DAST：未定位到 Django/FastAPI 工程入口，跳过。")
+        if fe is not None:
+            script = driver.build_fastapi_dast(fe, config.paths.workspace_root)
+            sp = scratch / "dast_fastapi.py"
+            sp.write_text(script, encoding="utf-8")
+            pip_list = ["fastapi", "httpx"]
+            for dep in _app_requires(target):
+                if dep.lower() not in {p.lower() for p in pip_list}:
+                    pip_list.append(dep)
+            res = executor.run_script(config.paths.workspace_root, sp,
+                                      pip_install=pip_list, timeout=300,
+                                      protect=[config.target])
+            data = driver.parse_dast_full((res.stdout or "") + (res.stderr or ""))
+            return _dast_xss_findings(data["xss"], target, "FastAPI")
+        fl = detect_project_entry_flask(target)
+        if fl is None:
+            logger.info("DAST：未定位到 Django/FastAPI/Flask 工程入口，跳过。")
             return []
-        script = driver.build_fastapi_dast(fe, config.paths.workspace_root)
-        sp = scratch / "dast_fastapi.py"
+        script = driver.build_flask_dast(fl, config.paths.workspace_root)
+        sp = scratch / "dast_flask.py"
         sp.write_text(script, encoding="utf-8")
-        pip_list = ["fastapi", "httpx"]
+        pip_list = ["flask"]
         for dep in _app_requires(target):
             if dep.lower() not in {p.lower() for p in pip_list}:
                 pip_list.append(dep)
         res = executor.run_script(config.paths.workspace_root, sp,
-                                  pip_install=pip_list, timeout=300,
+                                  pip_install=pip_list, timeout=180,
                                   protect=[config.target])
         data = driver.parse_dast_full((res.stdout or "") + (res.stderr or ""))
-        out_f: list[Finding] = []
-        for h in data["xss"]:
-            route = str(h.get("route") or "")
-            if route:
-                out_f.append(Finding(
-                    id=f"DAST@dast/reflected-xss@{route}", tool=ToolName.DYNAMIC,
-                    rule_id="dast/reflected-xss", rule_name="Reflected XSS (DAST)",
-                    severity=Severity.HIGH,
-                    message=(f"FastAPI 路由 {route}（{h.get('method')}）将带 HTML 元字符的"
-                             f"输入原样回显（marker={h.get('marker')}），存在反射型 XSS（CWE-79）。"),
-                    cwe_ids=["CWE-79"], file_path=str(target) + route,
-                    location=Location(file_path=str(target) + route, start_line=1, end_line=1),
-                    confidence=ConfidenceLevel.HIGH,
-                    status=VulnerabilityStatus.DYNAMIC_CONFIRMED,
-                    metadata={"test_status": "confirmed",
-                              "dynamic": {"verdict": "confirmed",
-                                          "evidence": "dast/reflected-xss",
-                                          "route": route, "method": h.get("method")}}))
-        return out_f
+        return _dast_xss_findings(data["xss"], target, "Flask")
     script = driver.build_dast_probe(entry, config.paths.workspace_root)
     sp = scratch / "dast_scan.py"
     sp.write_text(script, encoding="utf-8")

@@ -662,6 +662,25 @@ def detect_project_entry_fastapi(target: Path) -> Optional[dict[str, Any]]:
     return None
 
 
+def detect_project_entry_flask(target: Path) -> Optional[dict[str, Any]]:
+    """由目标目录探测 Flask 应用入口（app_file/root，自包含或 Blueprint 根 app.py）。
+
+    :param target: 目标工程目录。
+    :return: {root, app_file} 或 None。
+    """
+    cands = [p for p in target.rglob("*.py")
+             if "venv" not in p.as_posix() and "node_modules" not in p.as_posix()
+             and "__pycache__" not in p.as_posix()]
+    cands.sort(key=lambda p: len(p.relative_to(target).parts))
+    for p in cands:
+        try:
+            if _FLASK_MARKER.search(p.read_text(encoding="utf-8", errors="ignore")):
+                return {"root": str(p.parent), "app_file": str(p)}
+        except OSError:
+            continue
+    return None
+
+
 #: FastAPI 探针模板（TestClient 同进程；@@ROOT@@ @@APPFILE@@ @@PARAMS@@）
 _FASTAPI_PROBE_TEMPLATE = r'''import sys, os, json, io, base64, importlib.util
 
@@ -774,6 +793,48 @@ if _app is not None:
         except Exception:
             continue
         if "html" in (_resp.headers.get("content-type") or "").lower() and _raw in _resp.text:
+            _hits.append({"route": _path, "method": "GET", "marker": _raw,
+                          "status": _resp.status_code})
+print(json.dumps({"dast_missing_auth": [], "dast_xss": _hits[:50], "dast_csrf": []}))
+'''
+
+#: Flask DAST（反射 XSS）模板：@@ROOT@@ @@APPFILE@@
+_FLASK_DAST_TEMPLATE = r'''import sys, os, json, uuid, importlib.util
+
+WORKSPACE = "/workspace"; _ROOT = @@ROOT@@
+for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
+    if _p not in sys.path and os.path.isdir(_p):
+        sys.path.insert(0, _p)
+_app_dir = os.path.dirname(@@APPFILE@@)
+if _app_dir and os.path.isdir(_app_dir):
+    os.chdir(_app_dir)
+    if _app_dir not in sys.path:
+        sys.path.insert(0, _app_dir)
+from modules.dynamic_verification.stubs import install_stub_finder
+install_stub_finder()
+_spec = importlib.util.spec_from_file_location("_probe_app", @@APPFILE@@)
+_mod = importlib.util.module_from_spec(_spec); sys.modules["_probe_app"] = _mod
+try:
+    _spec.loader.exec_module(_mod)
+except Exception:
+    print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": []})); sys.exit(0)
+_app = getattr(_mod, "app", None)
+_hits = []
+if _app is not None and hasattr(_app, "test_client"):
+    _c = _app.test_client()
+    _tag = "osdx" + uuid.uuid4().hex[:8]; _raw = "<" + _tag + ">"
+    for _rule in _app.url_map.iter_rules():
+        if "GET" not in (_rule.methods or set()):
+            continue
+        _path = _rule.rule
+        for _conv in list(_rule.arguments):
+            _path = _path.replace("<int:" + _conv + ">", "1").replace("<" + _conv + ">", "x")
+        _params = {k: _raw for k in ("q", "name", "search", "msg", "comment", "text", "id", "val")}
+        try:
+            _resp = _c.get(_path, query_string=_params)
+        except Exception:
+            continue
+        if "html" in (_resp.headers.get("content-type") or "").lower() and _raw in _resp.get_data(as_text=True):
             _hits.append({"route": _path, "method": "GET", "marker": _raw,
                           "status": _resp.status_code})
 print(json.dumps({"dast_missing_auth": [], "dast_xss": _hits[:50], "dast_csrf": []}))
@@ -1152,6 +1213,19 @@ class EntryDriver:
         cont_app = self._to_container(Path(entry["app_file"]), workspace_root, entry.get("root"))
         cont_root = container_root_for(Path(entry["root"]), workspace_root)
         return (_FASTAPI_DAST_TEMPLATE
+                .replace("@@ROOT@@", json.dumps(cont_root))
+                .replace("@@APPFILE@@", json.dumps(cont_app)))
+
+    def build_flask_dast(self, entry: dict[str, Any], workspace_root: Path) -> str:
+        """生成 Flask DAST（反射 XSS）探针。
+
+        :param entry: detect_project_entry_flask() 的条目（root/app_file）。
+        :param workspace_root: 仓库根。
+        :return: 脚本源码。
+        """
+        cont_app = self._to_container(Path(entry["app_file"]), workspace_root, entry.get("root"))
+        cont_root = container_root_for(Path(entry["root"]), workspace_root)
+        return (_FLASK_DAST_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
                 .replace("@@APPFILE@@", json.dumps(cont_app)))
 

@@ -35,7 +35,7 @@
 | 静态分析（.py） | 任意 Python 工程 | Semgrep + Bandit + CodeQL，规则见 `rules/semgrep/` |
 | 依赖审计 | requirements / pyproject / dist-info | OSV 精确 pin + 本地缓存 |
 | 动态 sink 探针 | **Flask / Django / FastAPI** | 五类 sink + 策略型（weak_hash） |
-| 路线级 DAST | **Django**（缺鉴权 / 反射 XSS / 缺 CSRF）· **FastAPI**（反射 XSS） | 不依赖静态发现，独立产出 Finding |
+| 路线级 DAST | **Django**（缺鉴权 / 反射 XSS / 缺 CSRF）· **FastAPI/Flask**（反射 XSS） | 不依赖静态发现，独立产出 Finding |
 | 沙箱供给 | requirements / pyproject / setup.py | 过重即止损；镜像按内容哈希缓存 |
 | 解释器 | **任意 Python 3.11+** | 代码无写死解释器路径（详见 §六） |
 | 暂不支持 | bottle / CherryPy 等小众框架、IDOR / 越权、存储型 XSS | 按需立项 |

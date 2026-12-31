@@ -50,8 +50,7 @@ CARRIER_SINKS: dict[str, tuple[str, ...]] = {
     "shutil": ("rmtree", "move", "copy", "copy2"),
     # Pillow 表达式求值等同代码执行（pygoat a9_lab2: ImageMath.eval(request 可控 "function")）
     "PIL.ImageMath": ("eval",),
-    # SQL：最底层 sqlite3 游标的 execute（Django/原生 raw 查询最终都到这里）
-    "sqlite3.Cursor": ("execute", "executemany", "executescript"),
+    # SQL：由 _patch_dbapi_connect 对 DB-API 驱动 connect 返回代理统一拦截（execute 等）
     # 哈希：弱算法类漏洞的"策略断言"入口（md5/sha1/new/pbkdf2_hmac）
     "hashlib": ("md5", "sha1", "sha256", "new", "pbkdf2_hmac"),
     # SSRF：把用户可控 URL 交给网络库
@@ -83,8 +82,13 @@ DEFAULT_ENABLED_SINKS: frozenset[str] = frozenset(
      "Template", "from_string", "render_template_string"})
 
 
-class _SqliteProxy:
-    """sqlite3 Connection/Cursor 透明代理：C 类型属性不可赋值，只能包一层拦截 SQL 执行。"""
+class _DbapiProxy:
+    """DB-API 2.0 Connection/Cursor 透明代理。
+
+    sqlite3 的 Connection/Cursor 是不可变 C 类型无法 setattr 打点；psycopg2/pymysql/MySQLdb
+    等驱动也存在同样问题（或实例方法难以全局替换）。统一在 ``connect()`` 返回处包一层代理，
+    拦截 execute/executemany/executescript。
+    """
 
     _SINKS: tuple[str, ...] = ("execute", "executemany", "executescript")
 
@@ -103,8 +107,8 @@ class _SqliteProxy:
                 wrapped[name] = finder._wrap(name, attr)
             return wrapped[name]
         if name == "cursor" and callable(attr):
-            def _cursor(*args: Any, **kwargs: Any) -> "_SqliteProxy":
-                return _SqliteProxy(attr(*args, **kwargs), finder)
+            def _cursor(*args: Any, **kwargs: Any) -> "_DbapiProxy":
+                return _DbapiProxy(attr(*args, **kwargs), finder)
             return _cursor
         return attr
 
@@ -114,7 +118,7 @@ class _SqliteProxy:
         else:
             setattr(object.__getattribute__(self, "_obj"), name, value)
 
-    def __enter__(self) -> "_SqliteProxy":
+    def __enter__(self) -> "_DbapiProxy":
         object.__getattribute__(self, "_obj").__enter__()
         return self
 
@@ -123,6 +127,13 @@ class _SqliteProxy:
 
     def __iter__(self) -> Any:
         return iter(object.__getattribute__(self, "_obj"))
+
+
+#: 需要代理 connect 的 DB-API 驱动模块（存在才包装；不存在不主动 import 以免触发缺包桩）
+_DBAPI_MODULES: tuple[str, ...] = (
+    "sqlite3", "sqlite3.dbapi2",
+    "psycopg2", "pymysql", "MySQLdb", "mysql.connector",
+)
 
 
 class SinkPatcherFinder:
@@ -166,7 +177,7 @@ class SinkPatcherFinder:
         # 备份用于 uninstall 恢复
         self._builtin_backup: dict[str, Any] = {}
         self._carrier_backup: dict[str, dict[str, Any]] = {}
-        self._sqlite_backup: list[tuple[Any, Any]] = []
+        self._dbapi_backup: list[tuple[Any, Any]] = []
         self._installed: bool = False
 
     # ------------------------------------------------------------------
@@ -184,7 +195,7 @@ class SinkPatcherFinder:
         self._register_carrier_originals()
         self._patch_builtins()          # 第一层：直接替换 builtins
         self._patch_carriers()          # 第二层：承载模块属性
-        self._patch_sqlite_connect()    # 第二层补充：sqlite3 C 类型不可赋值 → 代理 connect
+        self._patch_dbapi_connect()     # 第二层补充：DB-API 驱动 connect → 返回代理连接
         self._patch_already_loaded()    # 第三层：兜底扫描 sys.modules
         if not any(m is self for m in sys.meta_path):
             sys.meta_path.insert(0, self)   # 第四层：拦截晚加载目标模块
@@ -216,13 +227,13 @@ class SinkPatcherFinder:
             except Exception:  # noqa: BLE001
                 pass
         self._builtin_backup.clear()
-        # 恢复 sqlite3.connect
-        for mod, orig in self._sqlite_backup:
+        # 恢复 DB-API connect
+        for mod, orig in self._dbapi_backup:
             try:
                 mod.connect = orig
             except Exception:  # noqa: BLE001
                 pass
-        self._sqlite_backup.clear()
+        self._dbapi_backup.clear()
         # 从 meta_path 移除
         sys.meta_path = [m for m in sys.meta_path if m is not self]
         self._installed = False
@@ -309,25 +320,45 @@ class SinkPatcherFinder:
                 except (AttributeError, TypeError) as exc:
                     logger.debug("打点 %s.%s 失败：%s", key, attr, exc)
 
-    def _patch_sqlite_connect(self) -> None:
-        """包装 sqlite3.connect / dbapi2.connect 返回代理连接（C 类型本身无法打点）。"""
-        try:
-            import sqlite3
-            import sqlite3.dbapi2 as dbapi2
-        except Exception:  # noqa: BLE001
-            return
-        for mod in (sqlite3, dbapi2):
+    @staticmethod
+    def _real_module_importable(name: str) -> bool:
+        """只检查真实安装的模块是否存在（不走含缺包桩的 meta_path，避免伪造驱动）。"""
+        import importlib.machinery as _mach
+        if name in sys.modules:
+            return True
+        if "." in name:
+            top = name.split(".", 1)[0]
+            if top not in sys.modules and _mach.PathFinder.find_spec(top) is None:
+                return False
+            try:
+                importlib.import_module(top)
+            except Exception:  # noqa: BLE001
+                return False
+            parent = sys.modules.get(top)
+            return _mach.PathFinder.find_spec(
+                name, getattr(parent, "__path__", None)) is not None
+        return _mach.PathFinder.find_spec(name) is not None
+
+    def _patch_dbapi_connect(self) -> None:
+        """包装 DB-API 驱动的 connect 返回代理连接（拦截 execute 等 SQL sink）。"""
+        for mod_name in _DBAPI_MODULES:
+            try:
+                if not self._real_module_importable(mod_name):
+                    continue
+                mod = importlib.import_module(mod_name)
+            except Exception:  # noqa: BLE001
+                continue
             orig = getattr(mod, "connect", None)
-            if not callable(orig) or any(m is mod for m, _ in self._sqlite_backup):
+            if not callable(orig) or any(m is mod for m, _ in self._dbapi_backup):
                 continue
             finder = self
 
-            def _connect(*args: Any, __orig: Any = orig, **kwargs: Any) -> _SqliteProxy:
-                return _SqliteProxy(__orig(*args, **kwargs), finder)
+            def _connect(*args: Any, __orig: Any = orig, **kwargs: Any) -> _DbapiProxy:
+                return _DbapiProxy(__orig(*args, **kwargs), finder)
 
             try:
                 mod.connect = _connect
-                self._sqlite_backup.append((mod, orig))
+                self._dbapi_backup.append((mod, orig))
             except (AttributeError, TypeError):
                 continue
 
