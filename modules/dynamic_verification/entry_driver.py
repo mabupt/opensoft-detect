@@ -663,8 +663,10 @@ if not ROUTES:
         ROUTES = ["/"]
 EXTRA = @@EXTRA@@
 PARAMS = @@PARAMS@@
+JSON_BODY = @@JSON_BODY@@
 MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
+_JB = {str(k): str(v) for k, v in (JSON_BODY or {}).items()}
 out = {"track_a": 0, "track_b": 0, "routes_tried": 0}
 _anon = requests.Session()          # 匿名会话（无 sessionid），用于缺鉴权差分
 _bypass = []
@@ -679,13 +681,17 @@ if REPLAY:
     tb.current_route = ta.current_route
     pc.current_route = ta.current_route
     try:
+        _rkind = str(_r.get("kind") or "")
         if _rm == "GET":
             _rs.get(_rurl, params=_rdata, allow_redirects=False, timeout=8)
+        elif _rkind == "json":
+            _rs.post(_rurl, json=_rdata, timeout=15)
         else:
             _rs.post(_rurl, data=_rdata, timeout=15)
         out["routes_tried"] = 1
         _REQS.append({"route": _rp, "method": _rm,
-                      "kind": "query" if _rm == "GET" else "form", "params": _rdata})
+                      "kind": _rkind or ("query" if _rm == "GET" else "form"),
+                      "params": _rdata})
     except Exception:
         pass
     _iter_routes = []
@@ -726,11 +732,18 @@ for _path in _iter_routes:
     tb.current_route = ta.current_route
     pc.current_route = ta.current_route
     try:
-        _rs.post(_url, data=_data,
-                 files={"file": ("a.png", io.BytesIO(_PNG), "image/png")},
-                 timeout=15)
-        _REQS.append({"route": _path, "method": "POST", "kind": "form",
-                      "params": {str(_k): str(_v) for _k, _v in _data.items()}})
+        if _JB:
+            _jdata = dict(_JB)
+            _jdata.update({str(_k): str(_v) for _k, _v in (PARAMS or {}).items()})
+            _rs.post(_url, json=_jdata, timeout=15)
+            _REQS.append({"route": _path, "method": "POST", "kind": "json",
+                          "params": _jdata})
+        else:
+            _rs.post(_url, data=_data,
+                     files={"file": ("a.png", io.BytesIO(_PNG), "image/png")},
+                     timeout=15)
+            _REQS.append({"route": _path, "method": "POST", "kind": "form",
+                          "params": {str(_k): str(_v) for _k, _v in _data.items()}})
     except Exception:
         pass
     out["routes_tried"] += 1
@@ -1083,8 +1096,47 @@ if _app is None:
     print(json.dumps({"error": "no_fastapi_app", "detail": "未找到 FastAPI 实例"})); sys.exit(0)
 
 _client = TestClient(_app, raise_server_exceptions=False)
+# 通用认证依赖覆盖：名字含 auth/current_user/token 等的 Depends 返回占位用户
+class _ProbeDummy:
+    def __init__(self, *a, **kw):
+        self.id = 1
+        self.is_active = True
+        self.is_admin = True
+        self.username = "probe"
+        self.email = "probe@example.com"
+    def __getattr__(self, _n):
+        return _ProbeDummy()
+    def __bool__(self):
+        return True
+    def __int__(self):
+        return 1
+    def __str__(self):
+        return "probe"
+try:
+    _deps = set()
+    for _r in getattr(_app, "routes", []) or []:
+        _dep = getattr(_r, "dependant", None)
+        _stack = [_dep] if _dep is not None else []
+        while _stack:
+            _d = _stack.pop()
+            for _sub in getattr(_d, "dependencies", []) or []:
+                _call = getattr(_sub, "call", None)
+                _nm = str(getattr(_call, "__name__", "") or "").lower()
+                if _call is not None and any(k in _nm for k in (
+                        "auth", "current_user", "get_user", "get_current",
+                        "token", "login", "permission", "verify_user")):
+                    _deps.add(_call)
+                _stack.append(_sub)
+    for _dep in _deps:
+        try:
+            _app.dependency_overrides[_dep] = lambda: _ProbeDummy()
+        except Exception:
+            pass
+except Exception:
+    pass
 _CAN = "__OSD_CANARY_7f3a__"
 PARAMS = @@PARAMS@@
+JSON_BODY = @@JSON_BODY@@
 MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 _REQS = []
@@ -1094,6 +1146,7 @@ _bag = {"q": _CAN, "name": _CAN, "cmd": _CAN, "url": _CAN, "id": "1",
         "input": _CAN, "file": _CAN, "filename": _CAN, "path": _CAN,
         "template": _CAN, "code": _CAN, "address": _CAN, "email": _CAN,
         "contact": _CAN}
+_bag.update({str(k): str(v) for k, v in (JSON_BODY or {}).items()})
 _bag.update(PARAMS or {})
 out = {"track_a": 0, "track_b": 0, "policy": 0, "policy_samples": [],
        "routes_tried": 0, "auth_bypass": []}
@@ -1608,7 +1661,7 @@ class EntryDriver:
         return {k: val for k in sorted(keys)}
 
     @staticmethod
-    def _json_body_payloads(finding: Finding) -> dict[str, str]:
+    def _json_body_payloads(finding: Finding, assume_json: bool = False) -> dict[str, str]:
         """通用 JSON body 载荷：Finding 所在函数读取 get_json / request.json / api.payload 时，
         按函数内 ``.get('k')`` / ``['k']`` 提取键并生成带 canary 的值（url/cmd/template/path 用对应载荷）。
 
@@ -1639,7 +1692,8 @@ class EntryDriver:
                 snippet = "\n".join(src.splitlines()[best[0] - 1:best[1]])
         except Exception:  # noqa: BLE001
             pass
-        if not any(t in snippet for t in ("get_json", "request.json", "api.payload")):
+        if not assume_json and not any(t in snippet for t in (
+                "get_json", "request.json", "api.payload", "request.data")):
             return {}
         keys = set(re.findall(r"\.get\s*\(\s*['\"]([A-Za-z_][\w-]*)['\"]", snippet))
         keys |= set(re.findall(r"\[\s*['\"]([A-Za-z_][\w-]*)['\"]\s*\]", snippet))
@@ -1649,13 +1703,14 @@ class EntryDriver:
         out: dict[str, str] = {}
         for k in sorted(keys)[:30]:
             kl = k.lower()
-            if any(w in kl for w in ("url", "uri", "link", "endpoint")):
+            if kl.endswith(("_url", "_uri", "url", "uri", "_link")) or "endpoint" in kl:
                 out[k] = "http://127.0.0.1:1/" + canary
             elif "cmd" in kl or "command" in kl:
                 out[k] = canary + "; id"
             elif "template" in kl:
                 out[k] = "{{7*7}}" + canary
-            elif any(w in kl for w in ("path", "filename", "file")):
+            elif (kl in ("file", "filename", "filepath", "path")
+                  or kl.endswith(("_file", "_filename", "_path", "filepath"))):
                 out[k] = "../../" + canary
             else:
                 out[k] = canary
@@ -1747,12 +1802,14 @@ class EntryDriver:
                     extra.append(k)
         settings: str = str(entry["settings"])
         param_json: dict[str, str] = {str(k): str(v) for k, v in (params or {}).items()}
+        json_body = self._json_body_payloads(finding)
         return (_DJANGO_HTTP_PROBE_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
                 .replace("@@SETTINGS@@", json.dumps(settings))
                 .replace("@@ROUTES@@", json.dumps(routes))
                 .replace("@@EXTRA@@", json.dumps(extra))
                 .replace("@@PARAMS@@", json.dumps(param_json))
+                .replace("@@JSON_BODY@@", json.dumps(json_body))
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
@@ -1814,10 +1871,12 @@ class EntryDriver:
         """
         cont_app = self._to_container(Path(entry["app_file"]), workspace_root, entry.get("root"))
         cont_root = container_root_for(Path(entry["root"]), workspace_root)
+        json_body = self._json_body_payloads(finding, assume_json=True)
         return (_FASTAPI_PROBE_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
                 .replace("@@APPFILE@@", json.dumps(cont_app))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
+                .replace("@@JSON_BODY@@", json.dumps(json_body))
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
