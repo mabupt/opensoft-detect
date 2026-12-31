@@ -547,6 +547,21 @@ def check_key_functions() -> list[str]:
         _raw = _b64.b64decode(_cookies.get("preferences", "")) if _cookies else b""
         expect("preferences" in _cookies and b"__OSD_CANARY_7f3a__" in _raw,
                "反序列化 cookie 载荷未携带 canary")
+        _japp = Path(_td3) / "japp.py"
+        _japp.write_text(
+            "from flask import request\nimport yaml\n"
+            "def import_profile():\n"
+            "    raw = request.get_json().get('profile_yaml', '')\n"
+            "    return yaml.load(raw, Loader=yaml.Loader)\n",
+            encoding="utf-8")
+        _jf = Finding(id="deser-2", tool=ToolName.CODEQL,
+                      rule_id="py/unsafe-deserialization", category="deserialization",
+                      cwe_ids=["CWE-502"], message="yaml", file_path=str(_japp),
+                      location=Location(file_path=str(_japp), start_line=5, end_line=5),
+                      severity=Severity.HIGH)
+        _jbody = EntryDriver._deser_json_payloads(_jf)
+        expect(_jbody.get("profile_yaml") == "__OSD_CANARY_7f3a__",
+               "反序列化 JSON body 载荷未按 get_json 键生成")
     from modules.dynamic_verification.import_hook import DEFAULT_ENABLED_SINKS
     expect("unsafe_load" in DEFAULT_ENABLED_SINKS,
            "yaml.unsafe_load 应默认启用动态打点")

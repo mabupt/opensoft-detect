@@ -178,9 +178,11 @@ if _app is None or not hasattr(_app, "test_client"):
 _client = _app.test_client()
 PARAMS = @@PARAMS@@
 COOKIES = @@COOKIES@@
+JSON_BODY = @@JSON_BODY@@
 MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 _REQS = []
+_JB = {str(k): str(v) for k, v in (JSON_BODY or {}).items()}
 _COOKIES = {str(k): str(v) for k, v in (COOKIES or {}).items()}
 _cookie_hdr = "; ".join(f"{k}={v}" for k, v in _COOKIES.items())
 _hdrs = {"Cookie": _cookie_hdr} if _cookie_hdr else {}
@@ -219,13 +221,18 @@ if REPLAY:
     tb.current_route = ta.current_route
     pc.current_route = ta.current_route
     try:
+        _kind = str(_r.get("kind") or "")
         if _m == "POST":
-            _client.post(_p, data=_params, headers=_rh)
+            if _kind == "json":
+                _client.post(_p, json=_params, headers=_rh)
+            else:
+                _client.post(_p, data=_params, headers=_rh)
         else:
             _client.get(_p, query_string=_params, headers=_rh)
         out["routes_tried"] = 1
         _rq = {"route": _p, "method": _m,
-               "kind": "form" if _m == "POST" else "query", "params": _params}
+               "kind": _kind or ("form" if _m == "POST" else "query"),
+               "params": _params}
         if _rcookies:
             _rq["cookies"] = _rcookies
         _REQS.append(_rq)
@@ -249,6 +256,17 @@ for _rule in _rules:
         pc.current_route = ta.current_route
         try:
             if _m == "POST":
+                if _JB:
+                    _jb = dict(_JB)
+                    _jb.update(PARAMS or {})
+                    _rq = {"route": _path, "method": _m, "kind": "json",
+                           "params": {str(_k): str(_v) for _k, _v in _jb.items()}}
+                    if _COOKIES:
+                        _rq["cookies"] = dict(_COOKIES)
+                    _REQS.append(_rq)
+                    _client.post(_path, json=_jb, headers=_hdrs)
+                    out["routes_tried"] += 1
+                    continue
                 _form = {"username": "probe", "serialized_data": _payload or "x",
                          "comment": "x", "name": "x", "val": "x",
                          "password": "__OSD_CANARY_7f3a__",
@@ -1453,6 +1471,59 @@ class EntryDriver:
             val = raw.decode("latin1")
         return {name: val for name in sorted(names)}
 
+    @staticmethod
+    def _deser_json_payloads(finding: Finding) -> dict[str, str]:
+        """为反序列化 Finding 构造 JSON body 载荷（按源码 get_json() 读取键）。
+
+        只对类别/规则指向反序列化的 Finding 生效；源码中需存在 ``get_json()`` /
+        ``request.json`` 读取，键值采用 canary（pickle 时按源码是否需要 base64 包裹）。
+        """
+        import base64 as _b64
+        import pickle as _pickle
+        blob = (f"{finding.rule_id} {finding.category} {finding.message} "
+                f"{' '.join(finding.cwe_ids or [])}").lower()
+        if not any(h in blob for h in (
+                "deserial", "pickle", "yaml", "marshal", "unsafe-load",
+                "unsafe_load", "cwe-502")):
+            return {}
+        fp = Path(str(finding.file_path or ""))
+        try:
+            src = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return {}
+        # 取 Finding 所在函数体（若可定位）以避免扫描整文件误取无关键
+        snippet = src
+        try:
+            import ast as _ast
+            tree = _ast.parse(src)
+            line = int(getattr(getattr(finding, "location", None), "start_line", 0) or 0)
+            best = None
+            for node in _ast.walk(tree):
+                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    end = getattr(node, "end_lineno", None) or node.lineno
+                    if node.lineno <= line <= end and (best is None or
+                                                       (end - node.lineno) <
+                                                       (best[1] - best[0])):
+                        best = (node.lineno, end)
+            if best:
+                snippet = "\n".join(src.splitlines()[best[0] - 1:best[1]])
+        except Exception:  # noqa: BLE001
+            pass
+        if "get_json" not in snippet and "request.json" not in snippet:
+            return {}
+        keys = set(re.findall(r"\.get\s*\(\s*['\"]([A-Za-z_][\w-]*)['\"]", snippet))
+        keys |= set(re.findall(r"\[\s*['\"]([A-Za-z_][\w-]*)['\"]\s*\]", snippet))
+        if not keys:
+            return {}
+        canary = "__OSD_CANARY_7f3a__"
+        is_yaml = "yaml" in blob or "yaml" in src.lower()
+        raw: bytes = canary.encode() if is_yaml else _pickle.dumps(canary)
+        if "b64decode" in src or "base64" in src:
+            val = _b64.b64encode(raw).decode("ascii")
+        else:
+            val = raw.decode("latin1") if not is_yaml else canary
+        return {k: val for k in sorted(keys)}
+
     def build_probe_script(self, finding: Finding, workspace_root: Path,
                            target_root: Optional[Path] = None,
                            app_file: Optional[str] = None,
@@ -1472,10 +1543,12 @@ class EntryDriver:
         container_path: str = self._to_container(
             Path(app_file or finding.file_path), workspace_root, target_root)
         cookies = self._deser_cookie_payloads(finding)
+        json_body = self._deser_json_payloads(finding)
         return (_FLASK_PROBE_TEMPLATE
                 .replace("@@FILE@@", json.dumps(container_path))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
                 .replace("@@COOKIES@@", json.dumps(cookies))
+                .replace("@@JSON_BODY@@", json.dumps(json_body))
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
