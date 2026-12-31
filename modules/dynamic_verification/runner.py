@@ -533,9 +533,19 @@ def _handle_one(finding: Finding,
                 "detail": f"容器未输出探针报告：{stdout[-400:]}",
                 "probe_tail": stdout[-800:]}
     if "error" in result:
-        return {**base, "verdict": "skipped", "skip_reason": "app_unreachable",
-                "detail": f"{result.get('error')}: {result.get('detail', '')[-400:]}",
-                "probe_tail": (str(result.get('detail', '')) + "\n" + stdout[-600:])[-800:]}
+        err = str(result.get("error") or "")
+        detail = str(result.get("detail") or "")
+        skip_reason = "app_unreachable"
+        if err == "import_failed":
+            low = detail.lower()
+            env_hints = ("typeerror", "attributeerror", "importerror", "syntaxerror",
+                         "nameerror", "cannot import name", "has no attribute",
+                         "takes 0 positional", "too few arguments", "maximum recursion")
+            if any(h in low for h in env_hints):
+                skip_reason = "env_incompatible"
+        return {**base, "verdict": "skipped", "skip_reason": skip_reason,
+                "detail": f"{err}: {detail[-400:]}",
+                "probe_tail": (detail + "\n" + stdout[-600:])[-800:]}
 
     global_a = int(result.get("track_a", 0))
     global_b = int(result.get("track_b", 0))
