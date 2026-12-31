@@ -41,6 +41,65 @@ _SINK_FAMILY: dict[str, str] = {
 }
 
 
+def _norm_route(path: str) -> str:
+    import re as _re
+    p = str(path or "")
+    p = _re.sub(r"<[^>]*>", "x", p)
+    p = _re.sub(r"\{[^}]*\}", "x", p)
+    return p or "/"
+
+
+def _expected_routes_for_finding(finding: Finding) -> set[tuple[str, str]]:
+    """由 AST 找 Finding 所在函数对应的路由（Flask/FastAPI/Django），用于跨线程归因限定路由。
+
+    :return: {(规范化 path, HTTP 方法)}；无法判定返回空集合（表示不限定）。
+    """
+    try:
+        import ast as _ast
+        from pathlib import Path as _Path
+        from modules.context_enrichment.ast_extractor import RouteExtractor
+        fp = _Path(str(finding.file_path or ""))
+        if not fp.is_file() or not finding.location:
+            return set()
+        line = int(finding.location.start_line or 0)
+        tree = _ast.parse(fp.read_text(encoding="utf-8", errors="ignore"))
+        func_name = ""
+        best_span = 10**9
+        for node in _ast.walk(tree):
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                end = getattr(node, "end_lineno", None) or node.lineno
+                if node.lineno <= line <= end and (end - node.lineno) < best_span:
+                    best_span = end - node.lineno
+                    func_name = node.name
+        if not func_name:
+            return set()
+        routes = RouteExtractor().extract_from_file(fp)
+        out: set[tuple[str, str]] = set()
+        for r in routes:
+            if r.handler_function != func_name:
+                continue
+            methods = [str(m).upper() for m in (r.http_methods or ["GET"])]
+            for m in methods:
+                out.add((_norm_route(r.path), m))
+        return out
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _evidence_route_matches(ev: dict[str, Any],
+                            expected: set[tuple[str, str]]) -> bool:
+    if not expected:
+        return True
+    ev_route = _norm_route(str(ev.get("route") or ""))
+    if not ev_route or ev_route == "/" and str(ev.get("route") or "") == "":
+        return False
+    ev_method = str(ev.get("method") or "").upper()
+    for r, m in expected:
+        if r == ev_route and (not ev_method or ev_method == m):
+            return True
+    return False
+
+
 def _finding_categories(finding: Finding) -> set[str]:
     """汇总 Finding 的漏洞类别（字段 + CWE 归一化 + 规则关键词）。"""
     cats: set[str] = set()
@@ -315,10 +374,13 @@ def attribute_finding(finding: Finding, result: dict[str, Any]) -> dict[str, Any
     attribution = "evidence"
     if not matched and not weakness:
         # 跨线程场景（如 aiosqlite/SQLAlchemy 在 worker 线程执行 sink，调用栈中无目标文件帧）：
-        # 允许按 sink 家族 ↔ Finding 类别归因；弱点/导入类提示不做跨类别归因。
+        # 允许按 sink 家族 ↔ Finding 类别归因；弱点/导入类提示不做跨类别归因；
+        # 若能从 AST 确定 Finding 所在函数的路由，则只接受该路由产生的证据（防行级错位）。
+        expected = _expected_routes_for_finding(finding)
         fam = [e for e in ev_all
                if (int(e.get("tainted") or 0) > 0 or int(e.get("policy") or 0) > 0)
-               and _sink_compatible(e, cats)]
+               and _sink_compatible(e, cats)
+               and _evidence_route_matches(e, expected)]
         if fam:
             matched = fam
             attribution = "sink_family_fallback"

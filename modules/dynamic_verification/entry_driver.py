@@ -65,7 +65,9 @@ try:
     _orig_get = _wd.MultiDict.get
     def _tainted_get(self, key, default=None, type=None):
         val = _orig_get(self, key, default=default, type=type)
-        if isinstance(val, str):
+        # 仅对携带探针 canary 的请求值打污点标记：避免把服务端自写 cookie/session 等
+        # （同样经 MultiDict.get 读取）误判为攻击者可控输入；普通值仍靠 canary 内容水印检测。
+        if isinstance(val, str) and "__OSD_CANARY_7f3a__" in val:
             return TaintedString(val, source="request:" + str(key))
         return val
     _wd.MultiDict.get = _tainted_get
