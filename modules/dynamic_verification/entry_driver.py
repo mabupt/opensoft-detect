@@ -99,14 +99,35 @@ if _app_dir and os.path.isdir(_app_dir):
     os.chdir(_app_dir)
     if _app_dir not in sys.path:
         sys.path.insert(0, _app_dir)
-_spec = importlib.util.spec_from_file_location("_probe_app", _mod_path)
-_mod = importlib.util.module_from_spec(_spec)
-sys.modules["_probe_app"] = _mod          # 注册进 sys.modules，pickle 才能按名 import 到类
+# 探针通用做法：绕过 flask_login 的登录守卫，使受保护路由的 sink 也能被执行到
 try:
-    _spec.loader.exec_module(_mod)
-except Exception as _e:
-    print(json.dumps({"error": "import_failed", "detail": str(_e)[:400]}))
-    sys.exit(0)
+    import flask_login as _fl
+    import flask_login.utils as _flu
+    class _ProbeUser:
+        id = 1; is_authenticated = True; is_active = True; is_anonymous = False
+        def get_id(self): return "1"
+        def __getattr__(self, _name): return None
+    _fl.login_required = lambda f=None, **kw: (f if f is not None else (lambda g: g))
+    _flu._get_user = lambda: _ProbeUser()
+except Exception:
+    pass
+# 以真实模块名载入（否则 `from app import app` 会二次导入应用导致两个实例/守卫失效）
+_mod_name = os.path.splitext(os.path.basename(_mod_path))[0]
+_existing = sys.modules.get(_mod_name)
+if _existing is not None and getattr(_existing, "__file__", None) \
+        and os.path.abspath(_existing.__file__) == os.path.abspath(_mod_path):
+    _mod = _existing
+else:
+    if _existing is not None:
+        _mod_name = "_probe_" + _mod_name
+    _spec = importlib.util.spec_from_file_location(_mod_name, _mod_path)
+    _mod = importlib.util.module_from_spec(_spec)
+    sys.modules[_mod_name] = _mod
+    try:
+        _spec.loader.exec_module(_mod)
+    except Exception as _e:
+        print(json.dumps({"error": "import_failed", "detail": str(_e)[:400]}))
+        sys.exit(0)
 
 # ---- 3) 找 Flask 实例并驱动路由 ----
 _app = getattr(_mod, "app", None)
@@ -812,12 +833,21 @@ if _app_dir and os.path.isdir(_app_dir):
         sys.path.insert(0, _app_dir)
 from modules.dynamic_verification.stubs import install_stub_finder
 install_stub_finder()
-_spec = importlib.util.spec_from_file_location("_probe_app", @@APPFILE@@)
-_mod = importlib.util.module_from_spec(_spec); sys.modules["_probe_app"] = _mod
-try:
-    _spec.loader.exec_module(_mod)
-except Exception:
-    print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": []})); sys.exit(0)
+_mod_path = @@APPFILE@@
+_mod_name = os.path.splitext(os.path.basename(_mod_path))[0]
+_existing = sys.modules.get(_mod_name)
+if _existing is not None and getattr(_existing, "__file__", None) \
+        and os.path.abspath(_existing.__file__) == os.path.abspath(_mod_path):
+    _mod = _existing
+else:
+    if _existing is not None:
+        _mod_name = "_probe_" + _mod_name
+    _spec = importlib.util.spec_from_file_location(_mod_name, _mod_path)
+    _mod = importlib.util.module_from_spec(_spec); sys.modules[_mod_name] = _mod
+    try:
+        _spec.loader.exec_module(_mod)
+    except Exception:
+        print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": []})); sys.exit(0)
 _app = getattr(_mod, "app", None)
 _hits = []
 if _app is not None and hasattr(_app, "test_client"):
