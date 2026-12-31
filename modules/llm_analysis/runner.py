@@ -120,6 +120,7 @@ def run(enriched_path: Path, config: Config) -> Path:
             hit = triage_memory.get_triage(AgentMemory.triage_signature(finding))
             if hit:
                 _apply_triage_memory(finding, hit)
+                _apply_fp_review_policy(finding)
                 routing["memory_hit"] += 1
                 continue
         llm_queue.append(finding)
@@ -146,6 +147,10 @@ def run(enriched_path: Path, config: Config) -> Path:
             try:
                 _tri_sig = AgentMemory.triage_signature(finding) if triage_memory is not None else ""
                 judge.judge(finding)
+                if _apply_fp_review_policy(finding):
+                    logger.info("FP 排除策略：%s 由 false_positive 降为待复核（%s）",
+                                finding.id, finding.metadata.get("llm", {}).get(
+                                    "fp_policy_review", {}).get("reason"))
                 if triage_memory is not None and finding.status in (
                         VulnerabilityStatus.TRUE_POSITIVE,
                         VulnerabilityStatus.FALSE_POSITIVE):
@@ -278,6 +283,50 @@ def _verdict_to_status(verdict: str) -> VulnerabilityStatus:
     return VulnerabilityStatus.UNVERIFIED
 
 
+def _is_credential_like(finding: Finding) -> bool:
+    """是否为硬编码凭据/密钥/口令类 Finding（这类不因测试/配置理由自动排除）。"""
+    cat = str(finding.category or "").strip().lower()
+    if cat in ("hardcoded_secret", "hardcoded_credentials", "credential", "credentials"):
+        return True
+    cwes = {str(c).upper().replace("CWE-0", "CWE-") for c in (finding.cwe_ids or [])}
+    if cwes & {"CWE-798", "CWE-259", "CWE-321", "CWE-521", "CWE-522"}:
+        return True
+    # 已有明确非凭据类别（如 sql_injection）时，不因规则名含 hardcoded 等词误判
+    if cat and cat not in ("unknown", "other"):
+        return False
+    rid = str(finding.rule_id or "").lower()
+    return any(k in rid for k in ("hardcoded", "password", "secret", "api-key",
+                                  "credential", "empty-db-password"))
+
+
+def _apply_fp_review_policy(finding: Finding) -> bool:
+    """收紧自动排除：低置信 FP 与凭据类 FP 降为待复核，不再静默丢弃。
+
+    实测依据（RealVuln dvblab）：LLM 曾以“测试/初始化配置”为由把真实
+    ``SECRET_KEY`` 判为 false_positive（confidence=medium），导致召回损失。
+    规则：
+    - 仅 confidence=high 的 false_positive 才保持自动排除；
+    - medium/low 的 false_positive → unverified（报告归 possible，交人工/后续复核）；
+    - 硬编码凭据/密钥类即使 high-confidence false_positive 也 → unverified，
+      防止“非外部可控/测试数据”等理由误杀真实配置密钥。
+    """
+    if finding.status != VulnerabilityStatus.FALSE_POSITIVE:
+        return False
+    cred = _is_credential_like(finding)
+    low_conf = finding.confidence in (ConfidenceLevel.MEDIUM, ConfidenceLevel.LOW)
+    if not cred and not low_conf:
+        return False
+    old_conf = finding.confidence.value if hasattr(finding.confidence, "value") \
+        else str(finding.confidence)
+    finding.metadata.setdefault("llm", {})["fp_policy_review"] = {
+        "original_status": "false_positive",
+        "original_confidence": old_conf,
+        "reason": "credential_category" if cred else "non_high_confidence_fp",
+    }
+    finding.status = VulnerabilityStatus.UNVERIFIED
+    return True
+
+
 def _select_investigation_targets(findings: list[Finding], max_n: int) -> list[Finding]:
     """挑选进入 agent 按需探索的 findings（预算内，按优先级）。
 
@@ -408,6 +457,7 @@ def _run_agent_stage(findings: list[Finding], config: Config, kb: Optional[Vulne
                 stats["verifier_calls"] = stats.get("verifier_calls", 0) + 1
             if vr is not None:
                 _apply_verifier_result(f, vr)
+        _apply_fp_review_policy(f)
         if kb is not None:
             try:
                 kb.store_adjudicated(f)

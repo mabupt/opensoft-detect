@@ -60,6 +60,11 @@
   补齐 `log_injection` / `insecure_random` 类别归一化。
 - **`yaml.unsafe_load` 动态打点默认启用**（此前在承载表但不在 `DEFAULT_ENABLED_SINKS`）。
 - `report.py` 统一使用 `enrichment.attack_matrix`。
+- **LLM 排除策略收紧**：只有高置信非凭据 `false_positive` 保持自动排除；中/低置信 FP 与
+  硬编码凭据/密钥类 FP 降为 `unverified`（报告归 possible，进入复核）；prompt v1.8 明确
+  SECRET_KEY 等实际使用密钥即使位于 config/初始化/测试种子也应判 TP，FP 必须 high 置信。
+- **RealVuln 评测**：新增 `--include-excluded`（默认不把 LLM 排除项计入预测），输出增加
+  `tp_by_class / missed_by_class / trap_hits_by_class`，双口径对照避免虚高。
 
 ### 已知限制
 

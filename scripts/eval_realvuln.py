@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -158,6 +159,13 @@ def evaluate(gt: dict[str, Any], root: Path, findings_raw: Any,
              "rule": findings[idx]["rule"], "tool": findings[idx]["tool"]}
             for idx, e in trap_pairs
         ],
+        "tp_by_class": dict(Counter(
+            str(e.get("vulnerability_class") or "unknown") for _, e in tp_pairs)),
+        "missed_by_class": dict(Counter(
+            str(e.get("vulnerability_class") or "unknown") for e in vulns
+            if str(e.get("id")) not in {str(x.get("id")) for _, x in tp_pairs})),
+        "trap_hits_by_class": dict(Counter(
+            str(e.get("vulnerability_class") or "unknown") for _, e in trap_pairs)),
     }
 
 

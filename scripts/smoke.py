@@ -498,6 +498,35 @@ def check_key_functions() -> list[str]:
                "库内强污点证据未归因到同路由 SQL 注入 Finding")
         expect(not dynamic_findings_from_evidence([_lib_ev], [_f_sql_route], _acfg),
                "库内证据应对同路由已有 SQL Finding 去重")
+    # LLM 排除策略：低置信 FP / 凭据类 FP 降为待复核，不静默排除
+    from models import ConfidenceLevel
+    from modules.llm_analysis.runner import _apply_fp_review_policy
+    f_cred_fp = Finding(id="fp-policy-1", tool=ToolName.BANDIT,
+                        rule_id="B105:hardcoded_password_string",
+                        category="hardcoded_secret", message="secret",
+                        file_path="x.py", severity=Severity.MEDIUM)
+    f_cred_fp.status = VulnerabilityStatus.FALSE_POSITIVE
+    f_cred_fp.confidence = ConfidenceLevel.LOW
+    expect(_apply_fp_review_policy(f_cred_fp)
+           and f_cred_fp.status == VulnerabilityStatus.UNVERIFIED
+           and f_cred_fp.metadata["llm"]["fp_policy_review"]["reason"] == "credential_category",
+           "凭据类 LLM 排除应降为待复核")
+    f_sql_fp = Finding(id="fp-policy-2", tool=ToolName.CODEx if False else ToolName.CODEQL,
+                       rule_id="py/sql-injection", category="sql_injection",
+                       message="sql", file_path="x.py", severity=Severity.HIGH)
+    f_sql_fp.status = VulnerabilityStatus.FALSE_POSITIVE
+    f_sql_fp.confidence = ConfidenceLevel.HIGH
+    expect(not _apply_fp_review_policy(f_sql_fp)
+           and f_sql_fp.status == VulnerabilityStatus.FALSE_POSITIVE,
+           "高置信非凭据 FP 应保持排除")
+    f_sql_med = Finding(id="fp-policy-3", tool=ToolName.CODEQL,
+                        rule_id="py/sql-injection", category="sql_injection",
+                        message="sql", file_path="x.py", severity=Severity.MEDIUM)
+    f_sql_med.status = VulnerabilityStatus.FALSE_POSITIVE
+    f_sql_med.confidence = ConfidenceLevel.MEDIUM
+    expect(_apply_fp_review_policy(f_sql_med)
+           and f_sql_med.status == VulnerabilityStatus.UNVERIFIED,
+           "中置信 FP 应降为待复核")
     # 反序列化动态验证：从源码 cookie 读取键生成带 canary 的 pickle/yaml cookie 载荷
     import base64 as _b64
     with tempfile.TemporaryDirectory() as _td3:

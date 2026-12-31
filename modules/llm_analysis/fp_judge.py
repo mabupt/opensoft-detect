@@ -35,7 +35,7 @@ from modules.llm_analysis.knowledge_base import VulnerabilityKB
 logger = logging.getLogger("opensoft_detect.llm_analysis.judge")
 
 #: Prompt 版本号（嵌入 prompt 便于追踪与迭代）
-PROMPT_VERSION: str = "1.7"
+PROMPT_VERSION: str = "1.8"
 
 #: Few-shot 双例（真实案例）：一个真漏洞 + 一个"有守卫的误报"，
 #: 让模型对"跨文件守卫"这种静态易误报的情形有一致判据（可用 use_few_shot=False 关闭做 A/B）。
@@ -211,7 +211,14 @@ class FalsePositiveJudge:
             "（仍需自行确认输入是否可控、是否被消毒）；\n"
             "- 「守卫/消毒命中」是切片中识别到的校验函数名，应逐一确认是否对本次输入生效；\n"
             "- 「依赖使用位置」列出该组件在项目中的 import 位置：完全未被使用时，该依赖漏洞的"
-            "实际影响应相应降低（写入 fp_factors 或 reason）。"
+            "实际影响应相应降低（写入 fp_factors 或 reason）。\n"
+            "新增约束（prompt v1.8）：\n"
+            "- **硬编码凭据/密钥类（hardcoded_secret、CWE-798/259/321/521/522）**：只要该值被应用"
+            "实际使用（如 Flask `SECRET_KEY`、数据库口令、API Key、登录校验口令），即使位于 config.py、"
+            "初始化脚本或测试种子数据中，也应判 true_positive；只有明确为占位符/示例值"
+            "（如 `changeme`、`<your-key>`、`example`）或完全无使用点时才能判 false_positive。\n"
+            "- **false_positive 必须 confidence=high**：如果对结论没有把握，请输出 uncertain + "
+            "medium/low，不要用 false_positive 表达不确定性。"
             + (f"\n\n{FEW_SHOT_EXAMPLES}" if self.use_few_shot else "")
         )
 
