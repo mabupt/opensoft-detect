@@ -458,6 +458,46 @@ def check_key_functions() -> list[str]:
         _a = attribute_finding(f_hash, {"evidence": [tgt_ev]})
         expect(_a["matched"] and _a["policy"] == 1 and _a["attribution"] == "evidence",
                "目标工程内 weak_hash 证据应可归因")
+    # 跨线程/库内 sink（aiosqlite）：强污点证据按路由映射到处理函数，并可归因到同路由静态 Finding
+    from types import SimpleNamespace
+    from modules.dynamic_verification.evidence import dynamic_findings_from_evidence
+    with tempfile.TemporaryDirectory() as _td2:
+        _app = Path(_td2) / "app.py"
+        _app.write_text(
+            "from flask import Flask\n"
+            "app = Flask(__name__)\n"
+            "@app.route('/items/<int:item_id>', methods=['GET'])\n"
+            "def item(item_id):\n"
+            "    conn.execute(\"SELECT * FROM t WHERE id = ?\", (item_id,))\n"
+            "    return 'ok'\n",
+            encoding="utf-8")
+        _acfg = SimpleNamespace(target=Path(_td2),
+                                paths=SimpleNamespace(workspace_root=Path(_td2)))
+        _lib_ev = {"file": "/usr/local/lib/python3.11/site-packages/aiosqlite/core.py",
+                   "line": 120, "sink": "execute", "hits": 3, "tainted": 3,
+                   "policy": 0, "route": "/items/1", "method": "GET",
+                   "frames": [[
+                       "/usr/local/lib/python3.11/site-packages/aiosqlite/core.py", 120]]}
+        _async_new = dynamic_findings_from_evidence([_lib_ev], [], _acfg)
+        expect(len(_async_new) == 1
+               and _async_new[0].file_path == str(_app)
+               and _async_new[0].location.start_line == 4
+               and _async_new[0].metadata["dynamic"].get("location_kind") == "route_handler"
+               and "aiosqlite" in _async_new[0].metadata["dynamic"].get("sink_file", ""),
+               "库内/跨线程 sink 未按路由处理函数生成动态 Finding")
+        _f_sql_route = Finding(id="lib-sql", tool=ToolName.CODEQL,
+                               rule_id="py/sql-injection", message="sql",
+                               cwe_ids=["CWE-89"], category="sql_injection",
+                               file_path=str(_app),
+                               location=Location(file_path=str(_app), start_line=5,
+                                                 end_line=5),
+                               severity=Severity.HIGH)
+        _lib_attr = attribute_finding(_f_sql_route, {"evidence": [_lib_ev]})
+        expect(_lib_attr["matched"] and _lib_attr["track_b"] == 3
+               and _lib_attr["attribution"] == "library_taint_fallback",
+               "库内强污点证据未归因到同路由 SQL 注入 Finding")
+        expect(not dynamic_findings_from_evidence([_lib_ev], [_f_sql_route], _acfg),
+               "库内证据应对同路由已有 SQL Finding 去重")
     from modules.dynamic_verification.import_hook import DEFAULT_ENABLED_SINKS
     expect("unsafe_load" in DEFAULT_ENABLED_SINKS,
            "yaml.unsafe_load 应默认启用动态打点")

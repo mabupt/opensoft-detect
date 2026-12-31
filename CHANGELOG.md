@@ -19,6 +19,7 @@
   仅归属证据算 confirmed（防 LLM 乱编与跨类误判）；Flask 仅对携带 canary 的请求值打标。
 - **动态独立发现（P1）**：强证据（`track_b > 0` + 已知 sink 家族 + route）且不与已有 Finding
   重合时生成 `DYNAMIC_CONFIRMED`；无候选时运行应用级路由扫描（Flask/FastAPI/Django）。
+  跨线程/库内 sink（如 `aiosqlite`）支持按路由映射到处理函数，并可单请求 PoC 复验。
 - **单请求 PoC 与独立复验**：`output/pocs/<sha1>.json` + `index.json` 记录精确 request、
   route/method、参数、证据、attempts 与 stubbed；`scripts/verify_poc.py` 在沙箱副本重放单请求
   并校验 `routes_tried == 1` 与归因证据；DAST PoC 同样支持单请求复验（缺鉴权 / 反射 XSS / 缺 CSRF）。
@@ -58,7 +59,8 @@
 
 ### 已知限制
 
-- 跨线程（如 `aiosqlite`）证据文件位于 site-packages 时会被跳过，暂不能独立发现该类 SQLi。
+- 跨线程/库内 sink（如 `aiosqlite`）：仅有强 canary 污点证据时可按路由处理函数映射（`location_kind=route_handler`），
+  位置指向处理函数定义而非精确 sink 行；库内 policy（无污点）仍不作归因。
 - 旧锁依赖工程（如 Flask 0.12/SQLAlchemy 1.1 在 Python 3.11）导入失败标为 `env_incompatible`，
   未做干净基础镜像重试。
 - 动态独立发现受单探针强证据约束，`retry_poc` 仍需人工复核。

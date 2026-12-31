@@ -47,6 +47,7 @@ def _norm_route(path: str) -> str:
     p = str(path or "")
     p = _re.sub(r"<[^>]*>", "x", p)
     p = _re.sub(r"\{[^}]*\}", "x", p)
+    p = "/".join("x" if seg.isdigit() else seg for seg in p.split("/"))
     return p or "/"
 
 
@@ -125,7 +126,9 @@ def _finding_categories(finding: Finding) -> set[str]:
         cats.add("deserialization")
     if "ssti" in blob or "template-injection" in blob:
         cats.add("ssti")
-    if "eval" in blob or "code-injection" in blob or "exec" in blob:
+    import re as _re
+    if _re.search(r"\beval\b", blob) or "code-injection" in blob \
+            or _re.search(r"\bexec\b", blob):
         cats.add("code_injection")
     if "log-injection" in blob or "log injection" in blob or "log_injection" in blob:
         cats.add("log_injection")
@@ -248,6 +251,101 @@ def _evidence_is_library(ev: dict[str, Any]) -> bool:
     return bool(files) and all(_is_library_path(f) for f in files)
 
 
+def _route_match_key(path: str) -> str:
+    """路由匹配键：参数占位/纯数字段统一为 x（如 /items/{id} 与 /items/1 → /items/x）。"""
+    return _norm_route(path)
+
+
+_ROUTE_HANDLER_CACHE: dict[str, dict[tuple[str, str], tuple[str, int]]] = {}
+
+
+def _route_handler_index(target: Any) -> dict[tuple[str, str], tuple[str, int]]:
+    """扫描目标工程路由 → {(规范化路由, 方法): (处理函数文件, 函数定义行号)}。
+
+    用于库内/worker 线程 sink 证据（无目标工程调用帧）的位置回退：
+    证据仍要求 tainted>0 + 已知 sink 家族，只是用路由把位置映射到处理函数。
+    """
+    cache_key = str(Path(str(target or "")).resolve())
+    if cache_key in _ROUTE_HANDLER_CACHE:
+        return _ROUTE_HANDLER_CACHE[cache_key]
+    index: dict[tuple[str, str], tuple[str, int]] = {}
+    index_tmp: dict[tuple[str, str], tuple[str, int]] = {}
+    target_p = Path(cache_key)
+    if not target_p.is_dir():
+        _ROUTE_HANDLER_CACHE[cache_key] = index
+        return index
+    try:
+        import ast as _ast
+        from modules.context_enrichment.ast_extractor import RouteExtractor, parse_source
+    except Exception:  # noqa: BLE001
+        _ROUTE_HANDLER_CACHE[cache_key] = index
+        return index
+    skip_parts = {"venv", ".venv", "env", ".env", "node_modules", "__pycache__",
+                  ".git", "site-packages", "dist-packages", ".tox", ".mypy_cache"}
+    files: list[Path] = []
+    try:
+        for p in target_p.rglob("*.py"):
+            try:
+                rel = p.relative_to(target_p)
+            except ValueError:
+                continue
+            if any(part in skip_parts for part in rel.parts):
+                continue
+            files.append(p)
+            if len(files) >= 800:
+                break
+    except OSError:
+        pass
+    files.sort(key=lambda p: (len(p.relative_to(target_p).parts), str(p)))
+    func_locs: dict[str, list[tuple[str, int]]] = {}
+    for p in files:
+        tree = parse_source(p)
+        if tree is None:
+            continue
+        for node in _ast.walk(tree):
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                func_locs.setdefault(node.name, []).append(
+                    (str(p), int(getattr(node, "lineno", 1) or 1)))
+    ext = RouteExtractor()
+    for p in files:
+        try:
+            routes = ext.extract_from_file(p)
+        except Exception:  # noqa: BLE001
+            continue
+        for r in routes:
+            loc_file = r.handler_file or str(p)
+            line = int(getattr(getattr(r, "entry_location", None), "start_line", 1) or 1)
+            if r.framework == "django":
+                fn = (r.handler_function or "").split(".")[-1]
+                cands = func_locs.get(fn, [])
+                if len(cands) == 1:
+                    loc_file, line = cands[0]
+                elif "." in (r.handler_function or ""):
+                    continue        # 无法唯一定位 Django 视图函数时不猜测
+            key_path = _route_match_key(r.path)
+            for m in (r.http_methods or ["GET"]):
+                index_tmp.setdefault((key_path, str(m).upper()), (loc_file, line))
+    index = index_tmp
+    _ROUTE_HANDLER_CACHE[cache_key] = index
+    return index
+
+
+def _resolve_route_handler(target: Any, route: str, method: str) -> Optional[tuple[str, int]]:
+    """把路由映射到目标工程处理函数 (文件, 定义行号)；无法定位返回 None。"""
+    idx = _route_handler_index(target)
+    if not idx:
+        return None
+    key = _route_match_key(route)
+    m = str(method or "GET").upper()
+    hit = idx.get((key, m))
+    if hit:
+        return hit
+    for (kp, _km), loc in idx.items():
+        if kp == key:
+            return loc
+    return None
+
+
 def evidence_matches_finding(ev: dict[str, Any], finding: Finding,
                              line_tol: int = 10,
                              cats: Optional[set[str]] = None) -> bool:
@@ -333,16 +431,36 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 continue
             host_file = _container_to_host(str(ev.get("file") or ""), config)
             line = int(ev.get("line") or 0)
-            if not host_file or host_file.startswith("/"):
+            location_kind = "sink_line"
+            if not host_file or host_file.startswith("/") or _is_library_path(host_file):
+                # 库内/worker 线程 sink（如 aiosqlite）：调用栈无目标工程帧，按路由映射到处理函数
+                hit = _resolve_route_handler(getattr(config, "target", ""), route, method)
+                if hit is None:
+                    continue
+                host_file, line = hit
+                location_kind = "route_handler"
+            elif not host_file:
                 continue
-            key = (host_file, line, sink, route, method)
+            key = (host_file, line, sink, route, method, location_kind)
             if key in seen:
                 continue
-            # 与已有 Finding 去重（文件+行号±15+类别兼容）
+            # 与已有 Finding 去重（位置邻近或同类别同路由）
+            loc_ev = dict(ev)
+            if location_kind == "route_handler":
+                loc_ev["file"] = host_file
+                loc_ev["line"] = line
+                loc_ev["frames"] = [[host_file, line]]
             dup = False
             for f in existing:
-                if evidence_matches_finding(ev, f, line_tol=15,
-                                            cats=_finding_categories(f)):
+                cats_f = _finding_categories(f)
+                if not _sink_compatible(ev, cats_f):
+                    continue
+                if evidence_matches_finding(loc_ev, f, line_tol=15, cats=cats_f):
+                    dup = True
+                    break
+                expected_f = _expected_routes_for_finding(f)
+                if expected_f and _evidence_route_matches(
+                        {"route": route, "method": method}, expected_f):
                     dup = True
                     break
             if dup:
@@ -352,6 +470,16 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
             severity = Severity.HIGH if sev_name == "high" else Severity.MEDIUM
             rule_id = f"dynamic/{cat}"
             stubbed = list(ev.get("_stubbed") or [])
+            if location_kind == "route_handler":
+                message = (
+                    f"动态探针在 {method} {route} 的库内/worker 线程 sink {sink} 检测到请求输入"
+                    f"（canary）到达危险调用（{Path(str(ev.get('file') or '')).name}:"
+                    f"{int(ev.get('line') or 0)}）；按路由映射到处理函数 "
+                    f"{Path(host_file).name}:{line}（track_b 强证据）。")
+            else:
+                message = (
+                    f"动态探针在 {method} {route} 触发 sink {sink}：请求输入（canary）"
+                    f"到达危险调用 {Path(host_file).name}:{line}（track_b 强证据）。")
             dyn = {
                 "verdict": "confirmed", "evidence": "dynamic-sink",
                 "sink": sink, "sink_category": cat, "route": route, "method": method,
@@ -361,9 +489,13 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 "track_b": int(ev.get("tainted") or 0),
                 "policy": int(ev.get("policy") or 0),
                 "attribution": "dynamic_only",
+                "location_kind": location_kind,
                 "stubbed": stubbed[:50],
                 "evidence_detail": [ev],
             }
+            if location_kind == "route_handler":
+                dyn["sink_file"] = str(ev.get("file") or "")
+                dyn["sink_line"] = int(ev.get("line") or 0)
             req = ev.get("_request")
             if isinstance(req, dict) and req.get("route"):
                 dyn["request"] = {
@@ -383,8 +515,7 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 tool=ToolName.DYNAMIC, rule_id=rule_id,
                 rule_name=f"Dynamic {cat} (sink: {sink})",
                 severity=severity,
-                message=(f"动态探针在 {method} {route} 触发 sink {sink}：请求输入（canary）"
-                         f"到达危险调用 {Path(host_file).name}:{line}（track_b 强证据）。"),
+                message=message,
                 cwe_ids=[cwe], category=cat, file_path=host_file,
                 location=Location(file_path=host_file, start_line=line, end_line=line),
                 confidence=ConfidenceLevel.MEDIUM if stubbed else ConfidenceLevel.HIGH,
@@ -431,6 +562,16 @@ def attribute_finding(finding: Finding, result: dict[str, Any]) -> dict[str, Any
         if fam:
             matched = fam
             attribution = "sink_family_fallback"
+        else:
+            # 跨线程异步驱动（如 aiosqlite）：证据完全位于库目录，但 canary 污点确实到达 sink，
+            # 且 AST 路由与 Finding 类别明确匹配；只接受 tainted>0（不接受库内 policy）。
+            lib_fam = [e for e in ev_all
+                       if _evidence_is_library(e) and int(e.get("tainted") or 0) > 0
+                       and _sink_compatible(e, cats)
+                       and _evidence_route_matches(e, expected)]
+            if lib_fam:
+                matched = lib_fam
+                attribution = "library_taint_fallback"
     a = sum(int(e.get("hits") or 0) for e in matched)
     b = sum(int(e.get("tainted") or 0) for e in matched)
     p = sum(int(e.get("policy") or 0) for e in matched)
