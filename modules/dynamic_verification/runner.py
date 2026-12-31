@@ -314,6 +314,11 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
         if dynamic.get("verdict") == "confirmed":
             finding.status = VulnerabilityStatus.DYNAMIC_CONFIRMED
             finding.metadata["test_status"] = "confirmed"
+            if dynamic.get("stubbed"):
+                finding.confidence = ConfidenceLevel.MEDIUM
+                dynamic["confidence_note"] = "stubbed_modules"
+                logger.warning("动态 confirmed 依赖缺包桩（%d 个模块，标中等置信度）：%s",
+                               len(dynamic.get("stubbed") or []), finding.id)
             confirmed_ids.append(finding.id)
             logger.info("动态验证 confirmed：%s", finding.id)
         elif dynamic.get("verdict") == "retry_poc":
@@ -331,11 +336,13 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
             continue
         base_params = dyn.get("params_used") or {}
         framework = dyn.get("framework", "")
+        stubbed = list(dyn.get("stubbed") or [])
         for e in ev_all:
             if isinstance(e, dict):
                 item = dict(e)
                 item["_framework"] = framework
                 item["_params"] = base_params
+                item["_stubbed"] = stubbed
                 raw_evidence.append(item)
     if raw_evidence:
         new_findings = dynamic_findings_from_evidence(raw_evidence, findings, config)
@@ -353,6 +360,7 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
             dast = _run_dast_scan(manifest, config, executor, scratch)
             if dast:
                 findings.extend(dast)
+                _write_pocs(dast, [f.metadata.get("dynamic") or {} for f in dast], config)
                 logger.info("DAST 缺鉴权扫描新增 %d 条 Finding。", len(dast))
         except Exception as exc:  # noqa: BLE001 - DAST 失败不影响主结果
             logger.warning("DAST 扫描失败（忽略）：%s", exc)
@@ -536,6 +544,7 @@ def _handle_one(finding: Finding,
                      if entry.get(k)},
            "params_used": {str(k): str(v) for k, v in (pre_params or {}).items()},
            "request": exact_request,
+           "stubbed": list(result.get("stubbed") or [])[:50],
            "evidence": matched_ev[:10],
            "_all_evidence": result.get("evidence") if isinstance(result.get("evidence"), list) else None,
            "auth_bypass_hit": auth_hit,
@@ -905,27 +914,34 @@ def _write_dynamic_context(candidates: list[Finding], results: list[dict[str, An
 # ---------------------------------------------------------------------------
 
 def _dast_xss_findings(hits: list[dict[str, Any]], target: Path,
-                       framework: str) -> list[Finding]:
+                       framework: str, entry: Optional[dict[str, Any]] = None) -> list[Finding]:
     """把 DAST 反射 XSS 命中转为 Finding 列表。"""
     out: list[Finding] = []
+    fw = framework.lower()
     for h in hits:
         route = str(h.get("route") or "")
         if not route:
             continue
+        method = str(h.get("method") or "GET").upper()
+        marker = str(h.get("marker") or "x")
+        dyn: dict[str, Any] = {
+            "verdict": "confirmed", "evidence": "dast/reflected-xss",
+            "route": route, "method": method, "framework": fw,
+            "entry": entry or {},
+            "request": {"route": route, "method": method, "kind": "query",
+                        "params": {"q": marker, "name": marker}},
+        }
         out.append(Finding(
             id=f"DAST@dast/reflected-xss@{route}", tool=ToolName.DYNAMIC,
             rule_id="dast/reflected-xss", rule_name="Reflected XSS (DAST)",
             severity=Severity.HIGH,
-            message=(f"{framework} 路由 {route}（{h.get('method')}）将带 HTML 元字符的"
-                     f"输入原样回显（marker={h.get('marker')}），存在反射型 XSS（CWE-79）。"),
+            message=(f"{framework} 路由 {route}（{method}）将带 HTML 元字符的"
+                     f"输入原样回显（marker={marker}），存在反射型 XSS（CWE-79）。"),
             cwe_ids=["CWE-79"], file_path=str(target) + route,
             location=Location(file_path=str(target) + route, start_line=1, end_line=1),
             confidence=ConfidenceLevel.HIGH,
             status=VulnerabilityStatus.DYNAMIC_CONFIRMED,
-            metadata={"test_status": "confirmed",
-                      "dynamic": {"verdict": "confirmed",
-                                  "evidence": "dast/reflected-xss",
-                                  "route": route, "method": h.get("method")}}))
+            metadata={"test_status": "confirmed", "dynamic": dyn}))
     return out
 
 
@@ -961,7 +977,7 @@ def _run_dast_scan(manifest: dict[str, Any], config: Config,
                                       pip_install=pip_list, timeout=300,
                                       protect=[config.target])
             data = driver.parse_dast_full((res.stdout or "") + (res.stderr or ""))
-            return _dast_xss_findings(data["xss"], target, "FastAPI")
+            return _dast_xss_findings(data["xss"], target, "FastAPI", fe)
         fl = detect_project_entry_flask(target)
         if fl is None:
             logger.info("DAST：未定位到 Django/FastAPI/Flask 工程入口，跳过。")
@@ -977,7 +993,7 @@ def _run_dast_scan(manifest: dict[str, Any], config: Config,
                                   pip_install=pip_list, timeout=180,
                                   protect=[config.target])
         data = driver.parse_dast_full((res.stdout or "") + (res.stderr or ""))
-        return _dast_xss_findings(data["xss"], target, "Flask")
+        return _dast_xss_findings(data["xss"], target, "Flask", fl)
     script = driver.build_dast_probe(entry, config.paths.workspace_root)
     sp = scratch / "dast_scan.py"
     sp.write_text(script, encoding="utf-8")
@@ -990,6 +1006,14 @@ def _run_dast_scan(manifest: dict[str, Any], config: Config,
             message: str, extra: dict[str, Any]) -> Finding:
         """构造一条 DAST 新 Finding。"""
         sink = f"{rule}@{route}"
+        method = str(extra.get("method") or ("POST" if rule.endswith("csrf") else "GET")).upper()
+        dyn: dict[str, Any] = {
+            "verdict": "confirmed", "evidence": rule, "route": route,
+            "method": method, "framework": "django", "entry": entry or {},
+            "request": {"route": route, "method": method, "kind": "query",
+                        "params": {"q": str(extra.get("marker") or _CANARY)}},
+            **extra,
+        }
         return Finding(
             id=f"DAST@{sink}",
             tool=ToolName.DYNAMIC,
@@ -1002,9 +1026,7 @@ def _run_dast_scan(manifest: dict[str, Any], config: Config,
             location=Location(file_path=str(target) + route, start_line=1, end_line=1),
             confidence=ConfidenceLevel.HIGH,
             status=VulnerabilityStatus.DYNAMIC_CONFIRMED,
-            metadata={"test_status": "confirmed",
-                      "dynamic": {"verdict": "confirmed", "evidence": rule,
-                                  "route": route, **extra}},
+            metadata={"test_status": "confirmed", "dynamic": dyn},
         )
 
     for h in data["missing_auth"]:

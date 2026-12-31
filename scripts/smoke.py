@@ -422,6 +422,18 @@ def check_key_functions() -> list[str]:
                        severity=Severity.HIGH)
     expect(not dynamic_findings_from_evidence([ev_item], [exist_ev], fake_cfg),
            "动态独立发现未与已有 Finding 去重")
+    # PoC 记录缺包桩列表；DAST XSS Finding 带 framework/entry/request 供 PoC 复用
+    from modules.dynamic_verification.evidence import build_poc
+    poc_d = build_poc(f_ev, {"verdict": "confirmed", "route": "/q", "method": "GET",
+                             "stubbed": ["missing_pkg"]}, fake_cfg, "output/pocs/x.json")
+    expect(poc_d.get("stubbed") == ["missing_pkg"] and poc_d.get("poc_kind") == "finding",
+           "PoC 未记录 stubbed 模块")
+    from modules.dynamic_verification.runner import _dast_xss_findings
+    dast_fs = _dast_xss_findings([{"route": "/x", "method": "GET", "marker": "<m>"}],
+                                 Path("D:/tgt"), "Flask", {"kind": "flask", "app_file": "a.py"})
+    expect(bool(dast_fs) and dast_fs[0].metadata["dynamic"].get("framework") == "flask"
+           and dast_fs[0].metadata["dynamic"]["request"]["params"]["q"] == "<m>",
+           "DAST XSS Finding 缺少 PoC 所需字段")
 
     # 16) sqlite3 代理打点（C 类型不可赋值 → 包装 connect + 代理 execute）
     from modules.dynamic_verification.import_hook import SinkPatcherFinder

@@ -160,6 +160,7 @@ pre{background:#0d1117;color:#e6edf3;padding:10px;border-radius:6px;overflow:aut
   <p class="small">动态验证：<b>{{ f.evidence.dynamic.verdict }}</b>
     {% if f.evidence.dynamic.route %} · {{ f.evidence.dynamic.method }} {{ f.evidence.dynamic.route }}{% endif %}
     · track_b={{ f.evidence.dynamic.track_b }} policy={{ f.evidence.dynamic.policy }}
+    {% if f.evidence.dynamic.stubbed %} · ⚠ 依赖缺包桩: {{ f.evidence.dynamic.stubbed|join(', ') }}（需复核）{% endif %}
     {% if f.evidence.dynamic.poc_file %} · PoC: <code>{{ f.evidence.dynamic.poc_file }}</code>{% endif %}
   </p>
   {% if f.evidence.dynamic.evidence %}

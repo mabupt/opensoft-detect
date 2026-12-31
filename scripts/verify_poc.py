@@ -50,6 +50,9 @@ def _finding_from_poc(poc: dict[str, Any]) -> Finding:
 def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
     """重放单个 PoC，返回验证结果字典。"""
     poc = json.loads(poc_path.read_text(encoding="utf-8"))
+    if str(poc.get("poc_kind") or "") == "dast":
+        return {"poc": str(poc_path), "poc_kind": "dast", "passed": None,
+                "reason": "DAST route-level PoC：暂未支持单请求复验（PoC/证据已保存）"}
     target = Path(str(poc.get("target") or ""))
     if not target.is_dir():
         return {"poc": str(poc_path), "passed": False, "reason": f"target 不存在：{target}"}
@@ -187,7 +190,7 @@ def main() -> int:
     if args.json:
         Path(args.json).write_text(json.dumps(results, ensure_ascii=False, indent=2),
                                    encoding="utf-8")
-    return 0 if all(r.get("passed") for r in results) else 1
+    return 0 if all(r.get("passed") is not False for r in results) else 1
 
 
 if __name__ == "__main__":

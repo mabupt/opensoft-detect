@@ -50,6 +50,7 @@ from modules.dynamic_verification.track_b import (TaintChecker, TaintedString,
                                                   TaintedBytes)
 from modules.dynamic_verification.policy import PolicyChecker
 from modules.dynamic_verification.evidence import collect_evidence
+import modules.dynamic_verification.stubs as _stubs
 
 ta, tb = SinkCallTracker(), TaintChecker()
 pc = PolicyChecker()
@@ -222,6 +223,7 @@ out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count()
 out["policy_samples"] = pc.hits()[:3]
 out["evidence"] = collect_evidence(ta, tb, pc)
+out["stubbed"] = sorted({s for s in _stubs.STUBBED if not s.endswith(".__path__")})[:50]
 out["request_params"] = PARAMS or {}
 out["requests"] = _REQS
 print(json.dumps(out))
@@ -250,6 +252,7 @@ from modules.dynamic_verification.track_b import (TaintChecker, TaintedString,
                                                   TaintedBytes)
 from modules.dynamic_verification.policy import PolicyChecker
 from modules.dynamic_verification.evidence import collect_evidence
+import modules.dynamic_verification.stubs as _stubs
 
 ta, tb = SinkCallTracker(), TaintChecker()
 pc = PolicyChecker()
@@ -352,6 +355,7 @@ out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count()
 out["policy_samples"] = pc.hits()[:3]
 out["evidence"] = collect_evidence(ta, tb, pc)
+out["stubbed"] = sorted({s for s in _stubs.STUBBED if not s.endswith(".__path__")})[:50]
 print(json.dumps(out))
 '''
 
@@ -391,6 +395,7 @@ from modules.dynamic_verification.track_a import SinkCallTracker
 from modules.dynamic_verification.track_b import TaintChecker, TaintedString
 from modules.dynamic_verification.policy import PolicyChecker
 from modules.dynamic_verification.evidence import collect_evidence
+import modules.dynamic_verification.stubs as _stubs
 
 ta, tb = SinkCallTracker(), TaintChecker()
 tb.add_canary("__OSD_CANARY_7f3a__")
@@ -530,6 +535,7 @@ out["policy"] = pc.hit_count()
 out["policy_samples"] = pc.hits()[:3]
 out["auth_bypass"] = _bypass
 out["evidence"] = collect_evidence(ta, tb, pc)
+out["stubbed"] = sorted({s for s in _stubs.STUBBED if not s.endswith(".__path__")})[:50]
 out["request_params"] = PARAMS
 out["requests"] = _REQS
 print(json.dumps(out))
@@ -801,6 +807,7 @@ from modules.dynamic_verification.track_a import SinkCallTracker
 from modules.dynamic_verification.track_b import TaintChecker, TaintedString
 from modules.dynamic_verification.policy import PolicyChecker
 from modules.dynamic_verification.evidence import collect_evidence
+import modules.dynamic_verification.stubs as _stubs
 # 先导入真实框架（避免缺包桩把框架依赖伪造成占位对象），再装桩/补丁
 from fastapi.testclient import TestClient
 from modules.dynamic_verification.stubs import install_stub_finder
@@ -880,6 +887,7 @@ for _r in _routes:
 out["track_a"] = ta.call_count(); out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count(); out["policy_samples"] = pc.hits()[:3]
 out["evidence"] = collect_evidence(ta, tb, pc)
+out["stubbed"] = sorted({s for s in _stubs.STUBBED if not s.endswith(".__path__")})[:50]
 out["request_params"] = PARAMS or {}
 out["requests"] = _REQS
 print(json.dumps(out))

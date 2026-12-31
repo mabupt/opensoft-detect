@@ -320,6 +320,7 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
             cwe, sev_name = _DYNAMIC_SINK_CWE[cat]
             severity = Severity.HIGH if sev_name == "high" else Severity.MEDIUM
             rule_id = f"dynamic/{cat}"
+            stubbed = list(ev.get("_stubbed") or [])
             dyn = {
                 "verdict": "confirmed", "evidence": "dynamic-sink",
                 "sink": sink, "sink_category": cat, "route": route, "method": method,
@@ -329,6 +330,7 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 "track_b": int(ev.get("tainted") or 0),
                 "policy": int(ev.get("policy") or 0),
                 "attribution": "dynamic_only",
+                "stubbed": stubbed[:50],
                 "evidence_detail": [ev],
             }
             f = Finding(
@@ -340,7 +342,7 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                          f"到达危险调用 {Path(host_file).name}:{line}（track_b 强证据）。"),
                 cwe_ids=[cwe], file_path=host_file,
                 location=Location(file_path=host_file, start_line=line, end_line=line),
-                confidence=ConfidenceLevel.HIGH,
+                confidence=ConfidenceLevel.MEDIUM if stubbed else ConfidenceLevel.HIGH,
                 status=VulnerabilityStatus.DYNAMIC_CONFIRMED,
                 metadata={"test_status": "confirmed", "dynamic": dyn},
             )
@@ -398,6 +400,7 @@ def build_poc(finding: Finding, dynamic: dict[str, Any], config: Any,
     loc = finding.location
     return {
         "schema_version": "1.0",
+        "poc_kind": "dast" if str(dynamic.get("evidence") or "").startswith("dast/") else "finding",
         "poc_file": poc_file,
         "finding_id": finding.id,
         "rule_id": finding.rule_id,
@@ -422,5 +425,6 @@ def build_poc(finding: Finding, dynamic: dict[str, Any], config: Any,
         "track_b": dynamic.get("track_b", 0),
         "policy": dynamic.get("policy", 0),
         "attempts": dynamic.get("attempts") or [],
+        "stubbed": dynamic.get("stubbed") or [],
         "probe_tail": str(dynamic.get("probe_tail") or "")[-600:],
     }
