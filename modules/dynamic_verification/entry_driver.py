@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -153,6 +154,7 @@ if _app is None or not hasattr(_app, "test_client"):
 
 _client = _app.test_client()
 PARAMS = @@PARAMS@@
+MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 _REQS = []
 # 预构造载荷：若模块定义 User 之类，则给反序列化端点一个合法 pickle 载荷
@@ -187,6 +189,8 @@ if REPLAY:
 else:
     _rules = list(_app.url_map.iter_rules())
 for _rule in _rules:
+    if out["routes_tried"] >= MAX_ROUTES:
+        break
     allowed = sorted(_rule.methods & {"GET", "POST"})
     if not allowed:
         continue
@@ -256,6 +260,8 @@ if WORKSPACE not in sys.path:
     sys.path.insert(0, WORKSPACE)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
+if os.path.isdir(_ROOT):
+    os.chdir(_ROOT)   # /workspace 只读；相对路径文件（如 app.log/db）落到可写副本根
 
 # 预构建镜像内的依赖桩目录（如 django_heroku no-op）
 for _s in ("/tmp/stubs",):
@@ -351,8 +357,11 @@ except Exception as _e:
     print(json.dumps({"error": "url_walk_failed", "detail": str(_e)[:300]}))
     sys.exit(0)
 
+MAX_ROUTES = @@MAX_ROUTES@@
 out = {"track_a": 0, "track_b": 0, "routes_tried": 0}
 for _path in paths:
+    if out["routes_tried"] >= MAX_ROUTES:
+        break
     for _m in ("GET", "POST"):
         ta.current_route = {"route": _path, "method": _m}
         tb.current_route = ta.current_route
@@ -387,6 +396,8 @@ _ROOT = @@ROOT@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
+if os.path.isdir(_ROOT):
+    os.chdir(_ROOT)   # /workspace 只读；相对路径文件（app.log/sqlite 等）落到可写副本根
 
 # 依赖桩（仅当真实包缺失时注入；避免覆盖真实库）
 def _writepy(path, content):
@@ -500,6 +511,7 @@ if not ROUTES:
         ROUTES = ["/"]
 EXTRA = @@EXTRA@@
 PARAMS = @@PARAMS@@
+MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 out = {"track_a": 0, "track_b": 0, "routes_tried": 0}
 _anon = requests.Session()          # 匿名会话（无 sessionid），用于缺鉴权差分
@@ -528,6 +540,8 @@ if REPLAY:
 else:
     _iter_routes = ROUTES
 for _path in _iter_routes:
+    if out["routes_tried"] >= MAX_ROUTES:
+        break
     _data = {"name": _CAN, "pass": "x", "function": _CAN, "val": _CAN,
              "domain": _CAN, "os": "unix", "cmd": _CAN, "code": _CAN,
              "url": "http://127.0.0.1:1/" + _CAN, "xml": "<a>" + _CAN + "</a>",
@@ -591,6 +605,8 @@ _ROOT = @@ROOT@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
+if os.path.isdir(_ROOT):
+    os.chdir(_ROOT)
 def _writepy(path, content):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
@@ -875,6 +891,7 @@ if _app is None:
 _client = TestClient(_app, raise_server_exceptions=False)
 _CAN = "__OSD_CANARY_7f3a__"
 PARAMS = @@PARAMS@@
+MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 _REQS = []
 _bag = {"q": _CAN, "name": _CAN, "cmd": _CAN, "url": _CAN, "id": "1",
@@ -906,6 +923,8 @@ if REPLAY:
 else:
     _routes = list(_app.routes)
 for _r in _routes:
+    if out["routes_tried"] >= MAX_ROUTES:
+        break
     _methods = sorted(getattr(_r, "methods", None) or [])
     _path = getattr(_r, "path", "")
     if not _methods or not _path:
@@ -1260,6 +1279,14 @@ class EntryDriver:
                 "reason": "既非自包含 Flask 应用，也非可定位 settings.py 的 Django 视图"
                           "（可能依赖过重或入口不在本项目内）"}
 
+    @staticmethod
+    def _max_routes() -> int:
+        """单次探针最多尝试的路由/请求数（OPENSOFT_DYNAMIC_MAX_ROUTES，默认 80）。"""
+        try:
+            return max(1, int(os.environ.get("OPENSOFT_DYNAMIC_MAX_ROUTES") or 80))
+        except ValueError:
+            return 80
+
     def build_probe_script(self, finding: Finding, workspace_root: Path,
                            target_root: Optional[Path] = None,
                            app_file: Optional[str] = None,
@@ -1281,6 +1308,7 @@ class EntryDriver:
         return (_FLASK_PROBE_TEMPLATE
                 .replace("@@FILE@@", json.dumps(container_path))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
+                .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
     def build_django_probe(self, finding: Finding, workspace_root: Path,
@@ -1297,7 +1325,8 @@ class EntryDriver:
         settings: str = str(entry["settings"])
         return (_DJANGO_PROBE_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
-                .replace("@@SETTINGS@@", json.dumps(settings)))
+                .replace("@@SETTINGS@@", json.dumps(settings))
+                .replace("@@MAX_ROUTES@@", str(self._max_routes())))
 
     def build_django_http_probe(self, finding: Finding, workspace_root: Path,
                                 entry: dict[str, Any],
@@ -1346,6 +1375,7 @@ class EntryDriver:
                 .replace("@@ROUTES@@", json.dumps(routes))
                 .replace("@@EXTRA@@", json.dumps(extra))
                 .replace("@@PARAMS@@", json.dumps(param_json))
+                .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
     def build_dast_probe(self, entry: dict[str, Any], workspace_root: Path) -> str:
@@ -1407,6 +1437,7 @@ class EntryDriver:
                 .replace("@@ROOT@@", json.dumps(cont_root))
                 .replace("@@APPFILE@@", json.dumps(cont_app))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
+                .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
     def build_fastapi_dast(self, entry: dict[str, Any], workspace_root: Path) -> str:
