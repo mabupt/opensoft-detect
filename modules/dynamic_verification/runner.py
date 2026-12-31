@@ -115,8 +115,11 @@ def _policy_relevant(finding: Finding, result: dict) -> bool:
 
 
 def _with_canary(value: Any) -> str:
-    """把 LLM 参数值里的 __CAN__ 占位符替换为真实 canary 令牌（支持嵌入值）。"""
-    return str(value).replace("__CAN__", _CANARY)
+    """把 LLM 参数值里的占位符（__CAN__ / __CANARY__）替换为真实 canary 令牌（支持嵌入值）。"""
+    s = str(value)
+    for tok in ("__CANARY__", "__CAN__"):
+        s = s.replace(tok, _CANARY)
+    return s
 
 
 def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
@@ -512,6 +515,17 @@ def _handle_one(finding: Finding,
         verdict = "confirmed"
     hit_ev = next((e for e in matched_ev if (e.get("tainted") or e.get("policy"))),
                   matched_ev[0] if matched_ev else {})
+    reqs = result.get("requests") if isinstance(result.get("requests"), list) else []
+    _hr = str(hit_ev.get("route") or "")
+    _hm = str(hit_ev.get("method") or "").upper()
+    _req = next((r for r in reqs if isinstance(r, dict)
+                 and str(r.get("route") or "") == _hr
+                 and str(r.get("method") or "").upper() == _hm), None)
+    exact_request = {
+        "route": _hr, "method": _hm,
+        "kind": str((_req or {}).get("kind") or ""),
+        "params": dict((_req or {}).get("params") or {}) if _req else {},
+    }
     rec = {**base, "verdict": verdict, "track_a": a, "track_b": b,
            "policy": p, "policy_used": policy_used,
            "track_a_total": global_a, "track_b_total": global_b,
@@ -521,6 +535,7 @@ def _handle_one(finding: Finding,
            "entry": {k: entry.get(k) for k in ("kind", "root", "app_file", "settings")
                      if entry.get(k)},
            "params_used": {str(k): str(v) for k, v in (pre_params or {}).items()},
+           "request": exact_request,
            "evidence": matched_ev[:10],
            "_all_evidence": result.get("evidence") if isinstance(result.get("evidence"), list) else None,
            "auth_bypass_hit": auth_hit,

@@ -152,6 +152,8 @@ if _app is None or not hasattr(_app, "test_client"):
 
 _client = _app.test_client()
 PARAMS = @@PARAMS@@
+REPLAY = @@REPLAY@@
+_REQS = []
 # 预构造载荷：若模块定义 User 之类，则给反序列化端点一个合法 pickle 载荷
 _payload = None
 try:
@@ -162,7 +164,28 @@ try:
 except Exception:
     pass
 
-for _rule in _app.url_map.iter_rules():
+_rules = []
+if REPLAY:
+    _r = REPLAY
+    _p = str(_r.get("route") or "/")
+    _m = str(_r.get("method") or "GET").upper()
+    _params = dict(_r.get("params") or {})
+    ta.current_route = {"route": _p, "method": _m}
+    tb.current_route = ta.current_route
+    pc.current_route = ta.current_route
+    try:
+        if _m == "POST":
+            _client.post(_p, data=_params)
+        else:
+            _client.get(_p, query_string=_params)
+        out["routes_tried"] = 1
+        _REQS.append({"route": _p, "method": _m,
+                      "kind": "form" if _m == "POST" else "query", "params": _params})
+    except Exception:
+        pass
+else:
+    _rules = list(_app.url_map.iter_rules())
+for _rule in _rules:
     allowed = sorted(_rule.methods & {"GET", "POST"})
     if not allowed:
         continue
@@ -180,11 +203,15 @@ for _rule in _app.url_map.iter_rules():
                          "comment": "x", "name": "x", "val": "x",
                          "cmd": "__OSD_CANARY_7f3a__"}
                 _form.update(PARAMS or {})
+                _REQS.append({"route": _path, "method": _m, "kind": "form",
+                              "params": {str(_k): str(_v) for _k, _v in _form.items()}})
                 _client.post(_path, data=_form)
             else:
                 _qs = {"id": "1", "name": "x", "cmd": "__OSD_CANARY_7f3a__",
                        "url": "http://127.0.0.1:1/"}
                 _qs.update(PARAMS or {})
+                _REQS.append({"route": _path, "method": _m, "kind": "query",
+                              "params": {str(_k): str(_v) for _k, _v in _qs.items()}})
                 _client.get(_path, query_string=_qs)
             out["routes_tried"] += 1
         except Exception:
@@ -196,6 +223,7 @@ out["policy"] = pc.hit_count()
 out["policy_samples"] = pc.hits()[:3]
 out["evidence"] = collect_evidence(ta, tb, pc)
 out["request_params"] = PARAMS or {}
+out["requests"] = _REQS
 print(json.dumps(out))
 '''
 
@@ -430,10 +458,34 @@ _PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 ROUTES = @@ROUTES@@
 EXTRA = @@EXTRA@@
 PARAMS = @@PARAMS@@
+REPLAY = @@REPLAY@@
 out = {"track_a": 0, "track_b": 0, "routes_tried": 0}
 _anon = requests.Session()          # 匿名会话（无 sessionid），用于缺鉴权差分
 _bypass = []
-for _path in ROUTES:
+_REQS = []
+if REPLAY:
+    _r = REPLAY
+    _rp = str(_r.get("route") or "/")
+    _rm = str(_r.get("method") or "GET").upper()
+    _rdata = dict(_r.get("params") or {})
+    _rurl = "http://127.0.0.1:8000" + _rp
+    ta.current_route = {"route": _rp, "method": _rm}
+    tb.current_route = ta.current_route
+    pc.current_route = ta.current_route
+    try:
+        if _rm == "GET":
+            _rs.get(_rurl, params=_rdata, allow_redirects=False, timeout=8)
+        else:
+            _rs.post(_rurl, data=_rdata, timeout=15)
+        out["routes_tried"] = 1
+        _REQS.append({"route": _rp, "method": _rm,
+                      "kind": "query" if _rm == "GET" else "form", "params": _rdata})
+    except Exception:
+        pass
+    _iter_routes = []
+else:
+    _iter_routes = ROUTES
+for _path in _iter_routes:
     _data = {"name": _CAN, "pass": "x", "function": _CAN, "val": _CAN,
              "domain": _CAN, "os": "unix", "cmd": _CAN, "code": _CAN,
              "url": "http://127.0.0.1:1/" + _CAN, "xml": "<a>" + _CAN + "</a>",
@@ -456,6 +508,8 @@ for _path in ROUTES:
         _bypass.append({"route": _path, "auth_status": _ra.status_code,
                         "anon_status": _rb.status_code, "equal": bool(_same),
                         "auth_len": len(_ra.text), "anon_len": len(_rb.text)})
+        _REQS.append({"route": _path, "method": "GET", "kind": "query",
+                      "params": {str(_k): str(_v) for _k, _v in _data.items()}})
     except Exception:
         pass
     ta.current_route = {"route": _path, "method": "POST"}
@@ -465,6 +519,8 @@ for _path in ROUTES:
         _rs.post(_url, data=_data,
                  files={"file": ("a.png", io.BytesIO(_PNG), "image/png")},
                  timeout=15)
+        _REQS.append({"route": _path, "method": "POST", "kind": "form",
+                      "params": {str(_k): str(_v) for _k, _v in _data.items()}})
     except Exception:
         pass
     out["routes_tried"] += 1
@@ -475,6 +531,7 @@ out["policy_samples"] = pc.hits()[:3]
 out["auth_bypass"] = _bypass
 out["evidence"] = collect_evidence(ta, tb, pc)
 out["request_params"] = PARAMS
+out["requests"] = _REQS
 print(json.dumps(out))
 _srv.shutdown()
 '''
@@ -772,12 +829,33 @@ if _app is None:
 _client = TestClient(_app, raise_server_exceptions=False)
 _CAN = "__OSD_CANARY_7f3a__"
 PARAMS = @@PARAMS@@
+REPLAY = @@REPLAY@@
+_REQS = []
 _bag = {"q": _CAN, "name": _CAN, "cmd": _CAN, "url": _CAN, "id": "1",
         "val": _CAN, "msg": _CAN, "text": _CAN}
 _bag.update(PARAMS or {})
 out = {"track_a": 0, "track_b": 0, "policy": 0, "policy_samples": [],
        "routes_tried": 0, "auth_bypass": []}
-for _r in _app.routes:
+if REPLAY:
+    _r = REPLAY
+    _p = str(_r.get("route") or "/")
+    _m = str(_r.get("method") or "GET").upper()
+    _params = dict(_r.get("params") or {})
+    ta.current_route = {"route": _p, "method": _m}
+    tb.current_route = ta.current_route
+    pc.current_route = ta.current_route
+    try:
+        _client.request(_m, _p, params=_params if _m == "GET" else None,
+                        json=None if _m == "GET" else _params)
+        out["routes_tried"] = 1
+        _REQS.append({"route": _p, "method": _m,
+                      "kind": "query" if _m == "GET" else "json", "params": _params})
+    except Exception:
+        pass
+    _routes = []
+else:
+    _routes = list(_app.routes)
+for _r in _routes:
     _methods = sorted(getattr(_r, "methods", None) or [])
     _path = getattr(_r, "path", "")
     if not _methods or not _path:
@@ -794,12 +872,16 @@ for _r in _app.routes:
             else:
                 _client.request(_m, _path, json=_bag)
             out["routes_tried"] += 1
+            _REQS.append({"route": _path, "method": _m,
+                          "kind": "query" if _m == "GET" else "json",
+                          "params": {str(_k): str(_v) for _k, _v in _bag.items()}})
         except Exception:
             pass
 out["track_a"] = ta.call_count(); out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count(); out["policy_samples"] = pc.hits()[:3]
 out["evidence"] = collect_evidence(ta, tb, pc)
 out["request_params"] = PARAMS or {}
+out["requests"] = _REQS
 print(json.dumps(out))
 '''
 
@@ -1130,7 +1212,8 @@ class EntryDriver:
     def build_probe_script(self, finding: Finding, workspace_root: Path,
                            target_root: Optional[Path] = None,
                            app_file: Optional[str] = None,
-                           params: Optional[dict[str, str]] = None) -> str:
+                           params: Optional[dict[str, str]] = None,
+                           replay: Optional[dict[str, Any]] = None) -> str:
         """为 Flask 候选生成探针脚本源码。
 
         :param finding: Flask 候选 Finding。
@@ -1139,13 +1222,15 @@ class EntryDriver:
         :param target_root: 被测工程根（仓库外目标时用于路径换算）。
         :param app_file: Blueprint 应用的实际入口文件（省略时用 finding 所在文件）。
         :param params: 请求参数覆盖（LLM/反馈闭环给出）。
+        :param replay: 单请求重放规格 {route, method, params}（PoC 复验用）。
         :return: 脚本源码。
         """
         container_path: str = self._to_container(
             Path(app_file or finding.file_path), workspace_root, target_root)
         return (_FLASK_PROBE_TEMPLATE
                 .replace("@@FILE@@", json.dumps(container_path))
-                .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()})))
+                .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
+                .replace("@@REPLAY@@", repr(replay or None)))
 
     def build_django_probe(self, finding: Finding, workspace_root: Path,
                            entry: dict[str, Any]) -> str:
@@ -1166,7 +1251,8 @@ class EntryDriver:
     def build_django_http_probe(self, finding: Finding, workspace_root: Path,
                                 entry: dict[str, Any],
                                 extra_keys: Optional[list[str]] = None,
-                                params: Optional[dict[str, str]] = None) -> str:
+                                params: Optional[dict[str, str]] = None,
+                                replay: Optional[dict[str, Any]] = None) -> str:
         """为 Django 候选生成"真 HTTP"探针脚本源码。
 
         探针内：依赖桩(缺包才注入) -> django.setup + 免 CSRF -> 三层补丁 -> migrate
@@ -1204,7 +1290,8 @@ class EntryDriver:
                 .replace("@@SETTINGS@@", json.dumps(settings))
                 .replace("@@ROUTES@@", json.dumps(routes))
                 .replace("@@EXTRA@@", json.dumps(extra))
-                .replace("@@PARAMS@@", json.dumps(param_json)))
+                .replace("@@PARAMS@@", json.dumps(param_json))
+                .replace("@@REPLAY@@", repr(replay or None)))
 
     def build_dast_probe(self, entry: dict[str, Any], workspace_root: Path) -> str:
         """生成"缺鉴权"路线级 DAST 探针脚本（与 findings 无关）。
@@ -1248,13 +1335,15 @@ class EntryDriver:
 
     def build_fastapi_probe(self, finding: Finding, workspace_root: Path,
                             entry: dict[str, Any],
-                            params: Optional[dict[str, str]] = None) -> str:
+                            params: Optional[dict[str, str]] = None,
+                            replay: Optional[dict[str, Any]] = None) -> str:
         """生成 FastAPI 探针（TestClient 同进程，sink 双轨/策略计数）。
 
         :param finding: 候选 Finding（暂不强依赖其位置，按应用全路由探测）。
         :param workspace_root: 仓库根。
         :param entry: detect() 的 fastapi 条目（root/app_file）。
         :param params: LLM/静态给出的精确参数。
+        :param replay: 单请求重放规格 {route, method, params}（PoC 复验用）。
         :return: 脚本源码。
         """
         cont_app = self._to_container(Path(entry["app_file"]), workspace_root, entry.get("root"))
@@ -1262,7 +1351,8 @@ class EntryDriver:
         return (_FASTAPI_PROBE_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
                 .replace("@@APPFILE@@", json.dumps(cont_app))
-                .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()})))
+                .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
+                .replace("@@REPLAY@@", repr(replay or None)))
 
     def build_fastapi_dast(self, entry: dict[str, Any], workspace_root: Path) -> str:
         """生成 FastAPI DAST（反射 XSS）探针。

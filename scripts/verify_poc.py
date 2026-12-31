@@ -65,16 +65,27 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
             return {"poc": str(poc_path), "passed": False, "reason": f"入口探测失败：{exc}"}
     kind = str(entry.get("kind") or poc.get("framework") or "")
     params = poc.get("params") or {}
+    # 单请求重放规格（优先用记录的精确触发请求）
+    replay = poc.get("request") if isinstance(poc.get("request"), dict) else None
+    if not replay or not replay.get("route"):
+        replay = {"route": str(poc.get("route") or "/"),
+                  "method": str(poc.get("method") or "GET"),
+                  "kind": "", "params": params}
+    replay_used = False
     if kind == "flask":
         script = driver.build_probe_script(finding, ws, cfg.target,
-                                           app_file=entry.get("app_file"), params=params)
+                                           app_file=entry.get("app_file"), params=params,
+                                           replay=replay)
+        replay_used = True
         pip: list[str] = ["flask"]
         run_timeout = min(timeout, 120)
         for dep in _app_requires(target):
             if dep.lower() not in {p.lower() for p in pip}:
                 pip.append(dep)
     elif kind == "fastapi":
-        script = driver.build_fastapi_probe(finding, ws, entry, params=params)
+        script = driver.build_fastapi_probe(finding, ws, entry, params=params,
+                                            replay=replay)
+        replay_used = True
         pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
         run_timeout = max(timeout, 180)
         for dep in _app_requires(target):
@@ -82,7 +93,9 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
                 pip.append(dep)
     elif kind == "django":
         if bool(getattr(cfg, "dynamic_http", True)):
-            script = driver.build_django_http_probe(finding, ws, entry, params=params)
+            script = driver.build_django_http_probe(finding, ws, entry, params=params,
+                                                    replay=replay)
+            replay_used = True
             pip = []
             run_timeout = max(timeout, 240)
         else:
@@ -135,7 +148,13 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
     route_hits = [e for e in strong if not expected_route or e.get("route") == expected_route]
     if expected_method:
         route_hits = [e for e in route_hits if not e.get("method") or e.get("method") == expected_method]
-    passed = bool(route_hits) and verdict == "confirmed"
+    routes_tried = int(result.get("routes_tried") or 0)
+    single_ok = (not replay_used) or routes_tried == 1
+    passed = bool(route_hits) and verdict == "confirmed" and single_ok
+    reason = ""
+    if not passed:
+        reason = (f"未复现（verdict={verdict}，route_hits={len(route_hits)}，"
+                  f"routes_tried={routes_tried}）")
     return {
         "poc": str(poc_path),
         "finding_id": poc.get("finding_id"),
@@ -143,12 +162,14 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
         "verdict": verdict,
         "expected_route": expected_route,
         "expected_method": expected_method,
+        "replayed_request": replay if replay_used else "",
+        "routes_tried": routes_tried,
         "track_a": attr.get("track_a"),
         "track_b": attr.get("track_b"),
         "policy_used": policy_used,
         "attribution": attr.get("attribution"),
         "evidence": route_hits[:3] or matched[:3],
-        "reason": "" if passed else f"未复现（verdict={verdict}，route_hits={len(route_hits)}）",
+        "reason": reason,
     }
 
 
