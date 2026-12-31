@@ -601,7 +601,9 @@ _BANDIT_WEAKNESS_TESTS: frozenset[str] = frozenset({
     "B101",  # assert_used
     "B105", "B106", "B107",  # hardcoded_password_*
     "B110",  # try_except_pass
+    "B403",  # blacklist: import pickle（仅审计提示）
     "B404",  # blacklist: import subprocess（仅审计提示）
+    "B413",  # blacklist: import pycryptodome（仅审计提示）
     "B603",  # subprocess_without_shell_equals_true（仅审计提示）
     "B607",  # start_process_with_partial_path（仅审计提示）
 })

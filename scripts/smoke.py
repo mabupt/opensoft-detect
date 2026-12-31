@@ -374,6 +374,33 @@ def check_key_functions() -> list[str]:
     expect(resolve_tool_bin(sys.executable) == str(Path(sys.executable).resolve()),
            "resolve_tool_bin 显式路径解析异常")
 
+    # 15.8) 动态证据归因：只有归属到该 Finding 的 track_b 才算确认（防止全局计数误归因）
+    from modules.dynamic_verification.evidence import attribute_finding, collect_evidence
+    from modules.dynamic_verification.track_a import SinkCallTracker
+    from modules.dynamic_verification.track_b import TaintChecker
+    from modules.dynamic_verification.policy import PolicyChecker
+    ta, tb, pc = SinkCallTracker(), TaintChecker(), PolicyChecker()
+    ta.record_sink("execute", ("q",), module="/workspace/app.py", line=10,
+                   stack=[("/workspace/app.py", 10)])
+    tb.add_canary("CANARY_X")
+    tb.check_at_sink("execute", ("SELECT 'CANARY_X'",), module="/workspace/app.py", line=10,
+                     stack=[("/workspace/app.py", 10)])
+    ev = collect_evidence(ta, tb, pc)
+    f_ev = Finding(id="ev-1", tool=ToolName.CODEQL, rule_id="py/sql-injection", message="m",
+                   cwe_ids=["CWE-89"], category="sql_injection", file_path="D:/ws/app.py",
+                   location=Location(file_path="D:/ws/app.py", start_line=11, end_line=11),
+                   severity=Severity.HIGH)
+    attr_ok = attribute_finding(f_ev, {"evidence": ev, "track_a": 1, "track_b": 1, "policy": 0})
+    expect(attr_ok["matched"] and attr_ok["track_b"] == 1
+           and attr_ok["attribution"] == "evidence", "动态证据归因异常")
+    f_weak_ev = Finding(id="ev-2", tool=ToolName.BANDIT, rule_id="B105:hardcoded_password_string",
+                        message="hardcoded", file_path="D:/ws/other.py",
+                        location=Location(file_path="D:/ws/other.py", start_line=1, end_line=1),
+                        severity=Severity.LOW)
+    f_weak_ev.metadata["finding_kind"] = "weakness"
+    attr_bad = attribute_finding(f_weak_ev, {"evidence": ev, "track_a": 1, "track_b": 1, "policy": 0})
+    expect(not attr_bad["matched"], "弱点类 Finding 不应被跨类别动态证据确认")
+
     # 16) sqlite3 代理打点（C 类型不可赋值 → 包装 connect + 代理 execute）
     from modules.dynamic_verification.import_hook import SinkPatcherFinder
     from modules.dynamic_verification.track_a import SinkCallTracker

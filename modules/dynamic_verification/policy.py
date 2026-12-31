@@ -32,15 +32,21 @@ class PolicyChecker:
         """构造检查器。"""
         self._hits: list[dict[str, Any]] = []
         self._counter: int = 0
+        self.current_route: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     def check(self, sink_name: str, args: tuple[Any, ...],
-              kwargs: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+              kwargs: Optional[dict[str, Any]] = None,
+              module: str = "", line: int = 0,
+              stack: Optional[list[tuple[str, int]]] = None) -> list[dict[str, Any]]:
         """在 sink 包装器里调用：按类别断言策略违规。
 
         :param sink_name: 被包装的函数名（md5/sha1/new/pbkdf2_hmac/…）。
         :param args: 位置实参。
         :param kwargs: 关键字实参。
+        :param module: 调用者文件（目标工程内帧）。
+        :param line: 调用行号。
+        :param stack: 目标工程内调用帧。
         :return: 本次命中的记录列表。
         """
         out: list[dict[str, Any]] = []
@@ -52,24 +58,33 @@ class PolicyChecker:
         if algo and algo in WEAK_HASH_ALGOS:
             out.append(self._record("weak_hash",
                                     f"使用弱哈希算法 {algo}",
-                                    sink_name, args, kwargs, extra={"algorithm": algo}))
+                                    sink_name, args, kwargs, extra={"algorithm": algo},
+                                    module=module, line=line, stack=stack))
         self._hits.extend(out)
         return out
 
     def _record(self, policy: str, detail: str, sink_name: str,
                 args: tuple[Any, ...], kwargs: Optional[dict[str, Any]],
-                extra: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+                extra: Optional[dict[str, Any]] = None,
+                module: str = "", line: int = 0,
+                stack: Optional[list[tuple[str, int]]] = None) -> dict[str, Any]:
         """构造一条策略违规记录。"""
         try:
             tainted = sink_args_tainted(args, kwargs)
         except Exception:  # noqa: BLE001
             tainted = []
+        route = getattr(self, "current_route", {}) or {}
         rec: dict[str, Any] = {
             "policy": policy,
             "detail": detail,
             "sink_name": sink_name,
             "tainted_input": bool(tainted),
             "seq": self._counter,
+            "module": module,
+            "line": line,
+            "stack": list(stack or [])[:6],
+            "route": route.get("route", ""),
+            "method": route.get("method", ""),
         }
         if extra:
             rec.update(extra)

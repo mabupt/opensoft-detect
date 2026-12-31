@@ -279,25 +279,23 @@ def install_import_fallback() -> None:
 
     _orig_import = _builtins.__import__
 
-    def _finish_import(mod: Any, fromlist: Any) -> Any:
-        """导入成功后的兜底：仅对缺属性的 from-import / 少量已知移除过属性的标准库装占位。
+    #: 允许装"缺属性占位"的模块（旧库常用到这些标准库/三方库已被移除的属性）
+    _PERMISSIVE_MODULES: tuple[str, ...] = ("inspect", "collections", "collections.abc",
+                                            "markupsafe")
 
-        不全局给所有模块装 __getattr__（会破坏 ``from _ast import *`` 等依赖真实
-        ``__all__`` 语义的导入）。
+    def _finish_import(mod: Any, fromlist: Any) -> Any:
+        """导入成功后的兜底：只对少量白名单模块装缺属性占位。
+
+        不全局给所有模块装 __getattr__：否则会把**循环导入中暂未就绪的属性**、
+        ``from _ast import *`` 的 ``__all__`` 等正常导入语义破坏掉（实测会在
+        SQLAlchemy 导入时报 ``Too few arguments for QueryableAttribute``）。
         """
         if isinstance(mod, ModuleType):
-            top = getattr(mod, "__name__", "").split(".", 1)[0]
-            if top in ("inspect", "collections"):
+            mname = getattr(mod, "__name__", "")
+            if mname in _PERMISSIVE_MODULES or mname.split(".", 1)[0] in ("inspect", "collections"):
                 install_attr_fallback_for(mod)
-        if fromlist:
-            for item in fromlist:
-                if item == "*":
-                    continue
-                try:
-                    getattr(mod, item)
-                except Exception:  # noqa: BLE001 - 缺属性 → 装占位后 IMPORT_FROM 即可成功
-                    install_attr_fallback_for(mod)
-                    break
+            elif fromlist and mname in _PERMISSIVE_MODULES:
+                install_attr_fallback_for(mod)
         return mod
 
     def _import(name: str, globals_: Any = None, locals_: Any = None,

@@ -1,0 +1,256 @@
+"""动态验证证据归因与 PoC 摘要（P0）。
+
+探针在容器内收集每秒 sink 调用、轨道B 污点命中、策略命中时都会附带**目标工程内调用帧**
+（file/line）与当前 route/method；本模块负责：
+
+1. ``collect_evidence``：把探针里的三条记录流聚合成紧凑 evidence 列表（容器内运行）；
+2. ``attribute_finding``：把 evidence 按文件/行归属到 Finding（宿主机运行），
+   只有归属到该 Finding 的 track_b / policy 命中才可用于 confirmed；
+3. ``build_poc``：把 confirmed 结果整理为可分享/可重放的 PoC 字典。
+"""
+
+from __future__ import annotations
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:  # 仅类型标注；避免探针内提前 import 宿主机 models 遮蔽被测应用同名模块
+    from models import Finding
+
+#: sink 函数名 -> 漏洞类别（用于跨线程（如 aiosqlite/线程池）拿不到目标文件帧时的类别级归因）
+_SINK_FAMILY: dict[str, str] = {
+    "execute": "sql_injection", "executemany": "sql_injection", "executescript": "sql_injection",
+    "eval": "code_injection", "exec": "code_injection", "compile": "code_injection",
+    "loads": "deserialization", "load": "deserialization",
+    "open": "path_traversal", "remove": "path_traversal", "rmdir": "path_traversal",
+    "unlink": "path_traversal", "rmtree": "path_traversal", "move": "path_traversal",
+    "copy": "path_traversal", "copy2": "path_traversal",
+    "system": "cmd_injection", "popen": "cmd_injection", "spawn": "cmd_injection",
+    "run": "cmd_injection", "Popen": "cmd_injection", "call": "cmd_injection",
+    "check_call": "cmd_injection", "check_output": "cmd_injection",
+    "getoutput": "cmd_injection",
+    "get": "ssrf", "post": "ssrf", "put": "ssrf", "delete": "ssrf", "patch": "ssrf",
+    "request": "ssrf", "urlopen": "ssrf",
+    "fromstring": "xxe", "parse": "xxe", "XML": "xxe", "iterparse": "xxe",
+    "parseString": "xxe",
+    "Template": "ssti", "from_string": "ssti", "render_template_string": "ssti",
+    "md5": "weak_hash", "sha1": "weak_hash", "sha256": "weak_hash", "new": "weak_hash",
+    "pbkdf2_hmac": "weak_hash",
+}
+
+
+def _finding_categories(finding: Finding) -> set[str]:
+    """汇总 Finding 的漏洞类别（字段 + CWE 归一化 + 规则关键词）。"""
+    cats: set[str] = set()
+    if finding.category:
+        cats.add(str(finding.category))
+    try:
+        from modules.static_analysis.normalize import CWE_CATEGORY, canonical_cwe, normalize_category
+        cats.add(normalize_category(finding.rule_id, finding.cwe_ids))
+        for c in (finding.cwe_ids or []):
+            cat = CWE_CATEGORY.get(canonical_cwe(str(c)))
+            if cat:
+                cats.add(cat)
+    except Exception:  # noqa: BLE001
+        pass
+    cats.discard("")
+    blob = f"{finding.rule_id} {finding.rule_name} {finding.message}".lower()
+    if "sql" in blob:
+        cats.add("sql_injection")
+    if "pickle" in blob or "deserializ" in blob:
+        cats.add("deserialization")
+    if "ssti" in blob or "template-injection" in blob:
+        cats.add("ssti")
+    if "eval" in blob or "code-injection" in blob or "exec" in blob:
+        cats.add("code_injection")
+    return cats
+
+
+def collect_evidence(ta: Any, tb: Any, pc: Any, limit: int = 300) -> list[dict[str, Any]]:
+    """聚合探针内三条记录流为 evidence 列表（按 file/line/sink/route/method 去重）。
+
+    :param ta: SinkCallTracker（可为 None）。
+    :param tb: TaintChecker（可为 None）。
+    :param pc: PolicyChecker（可为 None）。
+    :param limit: 最大条数（按 tainted/policy/hits 排序取前 N）。
+    :return: evidence 列表。
+    """
+    entries: dict[tuple[str, int, str, str, str], dict[str, Any]] = {}
+
+    def _get(rec: dict[str, Any]) -> dict[str, Any]:
+        module = str(rec.get("module") or "")
+        line = int(rec.get("line") or 0)
+        sink = str(rec.get("sink_name") or "")
+        route = str(rec.get("route") or "")
+        method = str(rec.get("method") or "")
+        k = (module, line, sink, route, method)
+        e = entries.get(k)
+        if e is None:
+            e = {"file": module, "line": line, "sink": sink, "route": route,
+                 "method": method, "hits": 0, "tainted": 0, "policy": 0,
+                 "policies": [], "frames": []}
+            entries[k] = e
+        if module:
+            pair = [module, line]
+            if pair not in e["frames"]:
+                e["frames"].append(pair)
+        for fr in (rec.get("stack") or [])[:6]:
+            if isinstance(fr, (list, tuple)) and len(fr) >= 2:
+                pair = [str(fr[0]), int(fr[1] or 0)]
+                if pair not in e["frames"]:
+                    e["frames"].append(pair)
+        return e
+
+    try:
+        for c in (ta.calls() if ta is not None else []):
+            _get(c)["hits"] += 1
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for h in (tb.hits() if tb is not None else []):
+            _get(h)["tainted"] += 1
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for p in (pc.hits() if pc is not None else []):
+            e = _get(p)
+            e["policy"] += 1
+            pol = str(p.get("policy") or "")
+            if pol and pol not in e["policies"]:
+                e["policies"].append(pol)
+    except Exception:  # noqa: BLE001
+        pass
+
+    out = [e for e in entries.values() if e["hits"] or e["tainted"] or e["policy"]]
+    out.sort(key=lambda e: (-(e["tainted"] * 100 + e["policy"] * 10 + e["hits"]),
+                            e["file"], e["line"], e["sink"]))
+    return out[:limit]
+
+
+def _norm(path: Any) -> str:
+    return str(path or "").replace("\\", "/")
+
+
+def _container_rel(path: str) -> str:
+    """去掉容器挂载前缀，返回目标工程相对路径。"""
+    p = _norm(path)
+    for pref in ("/workspace/", "/target/"):
+        if p.startswith(pref):
+            return p[len(pref):]
+    return p.lstrip("/")
+
+
+def _same_file(container_file: str, host_file: str) -> bool:
+    rel = _container_rel(container_file)
+    h = _norm(host_file)
+    if not rel or not h:
+        return False
+    return h == rel or h.endswith("/" + rel) or h.endswith(rel)
+
+
+def _sink_compatible(ev: dict[str, Any], cats: set[str]) -> bool:
+    """evidence 的 sink 家族与 Finding 类别是否兼容（类别未知时放行由行号决定）。"""
+    sc = _SINK_FAMILY.get(str(ev.get("sink") or ""))
+    if not sc or not cats:
+        return True
+    return sc in cats
+
+
+def evidence_matches_finding(ev: dict[str, Any], finding: Finding,
+                             line_tol: int = 10,
+                             cats: Optional[set[str]] = None) -> bool:
+    """判断一条 evidence 是否可归因到该 Finding（文件 + 行号邻近 + 类别兼容）。"""
+    if cats is not None and not _sink_compatible(ev, cats):
+        return False
+    hf = finding.file_path
+    fline = int(finding.location.start_line) if finding.location else 0
+    frames = ev.get("frames") or [[ev.get("file"), ev.get("line")]]
+    for fr in frames:
+        try:
+            f_file, f_line = str(fr[0]), int(fr[1] or 0)
+        except (TypeError, ValueError, IndexError):
+            continue
+        if _same_file(f_file, hf):
+            if not fline or not f_line or abs(fline - f_line) <= line_tol:
+                return True
+    # 兜底：同名文件 + 行号很近（跨挂载路径差异时）
+    hb = _norm(hf).rsplit("/", 1)[-1]
+    for fr in frames:
+        try:
+            f_file, f_line = str(fr[0]), int(fr[1] or 0)
+        except (TypeError, ValueError, IndexError):
+            continue
+        if _norm(f_file).rsplit("/", 1)[-1] == hb and fline and f_line \
+                and abs(fline - f_line) <= 6:
+            return True
+    return False
+
+
+def attribute_finding(finding: Finding, result: dict[str, Any]) -> dict[str, Any]:
+    """把探针结果按证据归因到单个 Finding。
+
+    :param finding: 待判定 Finding。
+    :param result: 探针输出 JSON（含 evidence/track_a/track_b/policy）。
+    :return: {matched, track_a, track_b, policy, evidence, evidence_total}。
+    """
+    ev_all: Optional[list[dict[str, Any]]] = None
+    if isinstance(result.get("evidence"), list):
+        ev_all = result["evidence"]
+    global_a = int(result.get("track_a", 0) or 0)
+    global_b = int(result.get("track_b", 0) or 0)
+    global_p = int(result.get("policy", 0) or 0)
+    if ev_all is None:
+        # 旧探针/无 evidence 字段：退回全局计数（兼容）
+        return {"matched": False, "track_a": global_a, "track_b": global_b,
+                "policy": global_p, "evidence": [], "evidence_total": 0,
+                "attribution": "global_fallback"}
+    cats = _finding_categories(finding)
+    weakness = str(finding.metadata.get("finding_kind") or "") == "weakness"
+    matched = [e for e in ev_all if evidence_matches_finding(e, finding, cats=cats)]
+    attribution = "evidence"
+    if not matched and not weakness:
+        # 跨线程场景（如 aiosqlite/SQLAlchemy 在 worker 线程执行 sink，调用栈中无目标文件帧）：
+        # 允许按 sink 家族 ↔ Finding 类别归因；弱点/导入类提示不做跨类别归因。
+        fam = [e for e in ev_all
+               if (int(e.get("tainted") or 0) > 0 or int(e.get("policy") or 0) > 0)
+               and _sink_compatible(e, cats)]
+        if fam:
+            matched = fam
+            attribution = "sink_family_fallback"
+    a = sum(int(e.get("hits") or 0) for e in matched)
+    b = sum(int(e.get("tainted") or 0) for e in matched)
+    p = sum(int(e.get("policy") or 0) for e in matched)
+    return {"matched": bool(matched), "track_a": a, "track_b": b, "policy": p,
+            "evidence": matched[:20], "evidence_total": len(ev_all),
+            "attribution": attribution}
+
+
+def build_poc(finding: Finding, dynamic: dict[str, Any], config: Any,
+              poc_file: str) -> dict[str, Any]:
+    """构造可分享/可重放的 PoC 字典。"""
+    loc = finding.location
+    return {
+        "schema_version": "1.0",
+        "poc_file": poc_file,
+        "finding_id": finding.id,
+        "rule_id": finding.rule_id,
+        "rule_name": finding.rule_name,
+        "category": finding.category,
+        "cwe_ids": list(finding.cwe_ids or []),
+        "severity": finding.severity.value if finding.severity else "",
+        "file": finding.file_path,
+        "line": loc.start_line if loc else 0,
+        "target": str(getattr(config, "target", "")),
+        "framework": dynamic.get("framework", ""),
+        "verdict": dynamic.get("verdict", ""),
+        "route": dynamic.get("route", ""),
+        "method": dynamic.get("method", ""),
+        "params": dynamic.get("params_used") or {},
+        "evidence": dynamic.get("evidence") or [],
+        "track_a": dynamic.get("track_a", 0),
+        "track_b": dynamic.get("track_b", 0),
+        "policy": dynamic.get("policy", 0),
+        "attempts": dynamic.get("attempts") or [],
+        "probe_tail": str(dynamic.get("probe_tail") or "")[-600:],
+    }

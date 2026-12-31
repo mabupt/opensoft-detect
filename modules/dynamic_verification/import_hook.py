@@ -136,6 +136,39 @@ _DBAPI_MODULES: tuple[str, ...] = (
 )
 
 
+def _capture_app_stack() -> list[tuple[str, int]]:
+    """捕获目标工程内调用帧（由近到远，最多 6 帧），供动态证据归因。
+
+    跳过本系统动态验证模块与探针脚本自身；优先返回 /workspace 或 /target 下
+    目标工程文件帧，找不到时退回第一个非内部帧。
+    """
+    import sys as _sys
+    frames: list[tuple[str, int]] = []
+    first: Optional[tuple[str, int]] = None
+    try:
+        f = _sys._getframe(2)
+    except Exception:  # noqa: BLE001
+        return frames
+    while f is not None:
+        fn = str(f.f_code.co_filename or "")
+        norm = fn.replace("\\", "/")
+        internal = ("/modules/dynamic_verification/" in norm
+                    or norm.endswith("/modules/dynamic_verification.py"))
+        if not internal:
+            if first is None:
+                first = (fn, int(f.f_lineno))
+            if (norm.startswith("/workspace/") or norm.startswith("/target/")) \
+                    and "/workspace/output/" not in norm \
+                    and "/workspace/modules/" not in norm:
+                frames.append((fn, int(f.f_lineno)))
+                if len(frames) >= 6:
+                    break
+        f = f.f_back
+    if frames:
+        return frames
+    return [first] if first else []
+
+
 class SinkPatcherFinder:
     """运行时危险函数打点器（Import Hook + 全局替换）。
 
@@ -406,20 +439,26 @@ class SinkPatcherFinder:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             # 未启用该 sink 时直通（open 等默认关闭以降低噪音）
             if sink_name in enabled:
+                stack = _capture_app_stack()
+                c_file = stack[0][0] if stack else ""
+                c_line = stack[0][1] if stack else 0
                 # 轨道A：无差别记录调用
                 try:
-                    tracker.record_sink(sink_name, args, kwargs)
+                    tracker.record_sink(sink_name, args, kwargs, module=c_file, line=c_line,
+                                        stack=stack)
                 except Exception:  # noqa: BLE001
                     pass
                 # 轨道B：污点检测
                 try:
-                    checker.check_at_sink(sink_name, args, kwargs)
+                    checker.check_at_sink(sink_name, args, kwargs, module=c_file, line=c_line,
+                                          stack=stack)
                 except Exception:  # noqa: BLE001
                     pass
                 # 类别化断言 oracle（如 weak_hash：弱算法策略违规）
                 if policy_obj is not None:
                     try:
-                        policy_obj.check(sink_name, args, kwargs)
+                        policy_obj.check(sink_name, args, kwargs, module=c_file, line=c_line,
+                                         stack=stack)
                     except Exception:  # noqa: BLE001
                         pass
             return orig(*args, **kwargs)

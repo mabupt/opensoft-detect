@@ -49,6 +49,7 @@ from modules.dynamic_verification.track_a import SinkCallTracker
 from modules.dynamic_verification.track_b import (TaintChecker, TaintedString,
                                                   TaintedBytes)
 from modules.dynamic_verification.policy import PolicyChecker
+from modules.dynamic_verification.evidence import collect_evidence
 
 ta, tb = SinkCallTracker(), TaintChecker()
 pc = PolicyChecker()
@@ -109,6 +110,15 @@ try:
         def __getattr__(self, _name): return None
     _fl.login_required = lambda f=None, **kw: (f if f is not None else (lambda g: g))
     _flu._get_user = lambda: _ProbeUser()
+    try:
+        import flask_login.login_manager as _flm
+        def _probe_load_user(self, *a, **kw):
+            from flask import g as _flg
+            _flg._login_user = _ProbeUser()
+            return _flg._login_user
+        _flm.LoginManager._load_user = _probe_load_user
+    except Exception:
+        pass
 except Exception:
     pass
 # 以真实模块名载入（否则 `from app import app` 会二次导入应用导致两个实例/守卫失效）
@@ -159,6 +169,9 @@ for _rule in _app.url_map.iter_rules():
     for _conv in list(_rule.arguments):
         _path = _path.replace("<int:" + _conv + ">", "1").replace("<" + _conv + ">", "x")
     for _m in allowed:
+        ta.current_route = {"route": _path, "method": _m}
+        tb.current_route = ta.current_route
+        pc.current_route = ta.current_route
         try:
             if _m == "POST":
                 _form = {"username": "probe", "serialized_data": _payload or "x",
@@ -174,13 +187,13 @@ for _rule in _app.url_map.iter_rules():
             out["routes_tried"] += 1
         except Exception:
             pass
-    if tb.hit_count() > 0:
-        break
 
 out["track_a"] = ta.call_count()
 out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count()
 out["policy_samples"] = pc.hits()[:3]
+out["evidence"] = collect_evidence(ta, tb, pc)
+out["request_params"] = PARAMS or {}
 print(json.dumps(out))
 '''
 
@@ -206,6 +219,7 @@ from modules.dynamic_verification.track_a import SinkCallTracker
 from modules.dynamic_verification.track_b import (TaintChecker, TaintedString,
                                                   TaintedBytes)
 from modules.dynamic_verification.policy import PolicyChecker
+from modules.dynamic_verification.evidence import collect_evidence
 
 ta, tb = SinkCallTracker(), TaintChecker()
 pc = PolicyChecker()
@@ -289,6 +303,9 @@ except Exception as _e:
 out = {"track_a": 0, "track_b": 0, "routes_tried": 0}
 for _path in paths:
     for _m in ("GET", "POST"):
+        ta.current_route = {"route": _path, "method": _m}
+        tb.current_route = ta.current_route
+        pc.current_route = ta.current_route
         try:
             if _m == "GET":
                 client.get(_path, {"cmd": "__OSD_CANARY_7f3a__", "name": "x", "id": "1",
@@ -299,13 +316,12 @@ for _path in paths:
             out["routes_tried"] += 1
         except Exception:
             pass
-    if tb.hit_count() > 0:
-        break
 
 out["track_a"] = ta.call_count()
 out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count()
 out["policy_samples"] = pc.hits()[:3]
+out["evidence"] = collect_evidence(ta, tb, pc)
 print(json.dumps(out))
 '''
 
@@ -344,6 +360,7 @@ from modules.dynamic_verification.import_hook import SinkPatcherFinder
 from modules.dynamic_verification.track_a import SinkCallTracker
 from modules.dynamic_verification.track_b import TaintChecker, TaintedString
 from modules.dynamic_verification.policy import PolicyChecker
+from modules.dynamic_verification.evidence import collect_evidence
 
 ta, tb = SinkCallTracker(), TaintChecker()
 tb.add_canary("__OSD_CANARY_7f3a__")
@@ -426,6 +443,9 @@ for _path in ROUTES:
         _data[_k] = _v
     # 缺鉴权差分：同一路由「已认证」vs「匿名」各请求一次，比较状态与响应体
     _url = "http://127.0.0.1:8000" + _path
+    ta.current_route = {"route": _path, "method": "GET"}
+    tb.current_route = ta.current_route
+    pc.current_route = ta.current_route
     try:
         _ra = _rs.get(_url, params=_data, allow_redirects=False, timeout=8)
         _rb = _anon.get(_url, params=_data, allow_redirects=False, timeout=8)
@@ -436,6 +456,9 @@ for _path in ROUTES:
                         "auth_len": len(_ra.text), "anon_len": len(_rb.text)})
     except Exception:
         pass
+    ta.current_route = {"route": _path, "method": "POST"}
+    tb.current_route = ta.current_route
+    pc.current_route = ta.current_route
     try:
         _rs.post(_url, data=_data,
                  files={"file": ("a.png", io.BytesIO(_PNG), "image/png")},
@@ -443,13 +466,13 @@ for _path in ROUTES:
     except Exception:
         pass
     out["routes_tried"] += 1
-    if tb.hit_count() > 0 or pc.hit_count() > 0:
-        break
 out["track_a"] = ta.call_count()
 out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count()
 out["policy_samples"] = pc.hits()[:3]
 out["auth_bypass"] = _bypass
+out["evidence"] = collect_evidence(ta, tb, pc)
+out["request_params"] = PARAMS
 print(json.dumps(out))
 _srv.shutdown()
 '''
@@ -718,6 +741,7 @@ from modules.dynamic_verification.import_hook import SinkPatcherFinder
 from modules.dynamic_verification.track_a import SinkCallTracker
 from modules.dynamic_verification.track_b import TaintChecker, TaintedString
 from modules.dynamic_verification.policy import PolicyChecker
+from modules.dynamic_verification.evidence import collect_evidence
 # 先导入真实框架（避免缺包桩把框架依赖伪造成占位对象），再装桩/补丁
 from fastapi.testclient import TestClient
 from modules.dynamic_verification.stubs import install_stub_finder
@@ -759,6 +783,9 @@ for _r in _app.routes:
     for _conv in list(getattr(_r, "param_convertors", {}) or {}):
         _path = _path.replace("{" + _conv + "}", "x")
     for _m in [m for m in _methods if m in ("GET", "POST", "PUT", "DELETE", "PATCH")]:
+        ta.current_route = {"route": _path, "method": _m}
+        tb.current_route = ta.current_route
+        pc.current_route = ta.current_route
         try:
             if _m == "GET":
                 _client.request(_m, _path, params=_bag)
@@ -767,10 +794,10 @@ for _r in _app.routes:
             out["routes_tried"] += 1
         except Exception:
             pass
-        if tb.hit_count() > 0 or pc.hit_count() > 0:
-            break
 out["track_a"] = ta.call_count(); out["track_b"] = tb.hit_count()
 out["policy"] = pc.hit_count(); out["policy_samples"] = pc.hits()[:3]
+out["evidence"] = collect_evidence(ta, tb, pc)
+out["request_params"] = PARAMS or {}
 print(json.dumps(out))
 '''
 

@@ -225,7 +225,9 @@ class TaintChecker:
             self._canaries.add(token)
 
     def check_at_sink(self, sink_name: str, args: tuple[Any, ...],
-                      kwargs: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+                      kwargs: Optional[dict[str, Any]] = None,
+                      module: str = "", line: int = 0,
+                      stack: Optional[list[tuple[str, int]]] = None) -> list[dict[str, Any]]:
         """在 sink 入口执行轨道B 检查，命中则记录。
 
         命中来源两类：
@@ -236,6 +238,9 @@ class TaintChecker:
         :param sink_name: sink 限定名。
         :param args: 位置实参。
         :param kwargs: 关键字实参。
+        :param module: 调用者文件（目标工程内帧）。
+        :param line: 调用行号。
+        :param stack: 目标工程内调用帧 [(file, line)...]。
         :return: 本次命中的记录列表（未命中为空）。
         """
         hits: list[tuple[str, str]] = sink_args_tainted(args, kwargs)
@@ -248,6 +253,7 @@ class TaintChecker:
                     elif token in leaf:
                         hits.append((f"canary_sub:{pos}", token))
 
+        route = getattr(self, "current_route", {}) or {}
         records: list[dict[str, Any]] = []
         for pos, src in hits:
             rec: dict[str, Any] = {
@@ -256,6 +262,11 @@ class TaintChecker:
                 "source": src,
                 "marker": f"{TAINT_PREFIX}{_slug(src)}__",
                 "seq": self._counter,
+                "module": module,
+                "line": line,
+                "stack": list(stack or [])[:6],
+                "route": route.get("route", ""),
+                "method": route.get("method", ""),
             }
             self._counter += 1
             self._taint_hits.append(rec)

@@ -32,6 +32,7 @@ from config import Config
 from models import (ConfidenceLevel, Finding, Location, Severity, ToolName,
                     VulnerabilityStatus)
 from modules.dynamic_verification.entry_driver import EntryDriver
+from modules.dynamic_verification.evidence import attribute_finding, build_poc
 from modules.dynamic_verification.sandbox import DockerExecutor, decide_deployment
 
 logger = logging.getLogger("opensoft_detect.dynamic_verification")
@@ -308,6 +309,7 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
             logger.info("动态验证 %s：%s（%s）", dynamic.get("verdict"), finding.id,
                         dynamic.get("skip_reason") or dynamic.get("detail", "")[:60])
 
+    _write_pocs(candidates, results, config)
     _store_confirmed_to_kb(config, findings, confirmed_ids)
 
     # 路线级 DAST 小扫描（不依赖静态发现）：目前只做"缺鉴权"，产新 Finding
@@ -440,14 +442,26 @@ def _handle_one(finding: Finding,
                 "detail": f"{result.get('error')}: {result.get('detail', '')[-400:]}",
                 "probe_tail": (str(result.get('detail', '')) + "\n" + stdout[-600:])[-800:]}
 
-    a = int(result.get("track_a", 0))
-    b = int(result.get("track_b", 0))
-    p = int(result.get("policy", 0))
-    # 类别相关性闸门：策略命中只对"同类 Finding"计入 confirmed，
-    # 避免某个探针里顺带触发其它类别的策略命中而误确认。
-    policy_used: int = p if _policy_relevant(finding, result) else 0
+    global_a = int(result.get("track_a", 0))
+    global_b = int(result.get("track_b", 0))
+    global_p = int(result.get("policy", 0))
+    attr = attribute_finding(finding, result)
+    a = int(attr.get("track_a", 0))
+    b = int(attr.get("track_b", 0))
+    p = int(attr.get("policy", 0))
+    matched_ev = attr.get("evidence") or []
+    pol_names = sorted({pol for e in matched_ev for pol in (e.get("policies") or [])})
+    if attr.get("attribution") == "global_fallback":
+        policy_rel = _policy_relevant(finding, result)
+    else:
+        policy_rel = bool(pol_names) and _policy_relevant(
+            finding, {"policy_samples": [{"policy": n} for n in pol_names]})
+    policy_used: int = p if policy_rel else 0
     if p > 0 and policy_used == 0:
         logger.info("策略命中 %d 条与 Finding 类别不符，已忽略：%s", p, finding.rule_id)
+    if attr.get("attribution") == "evidence" and not attr.get("matched") and (global_a or global_b or global_p):
+        logger.info("动态证据未归因到 Finding（全局 a=%d b=%d policy=%d），判定 not_reproduced：%s",
+                    global_a, global_b, global_p, finding.id)
     verdict = classify_dual_track(a, b, policy_used)
     # 缺鉴权差分：仅对"鉴权/访问控制"类 Finding 生效（避免把公开页面误判）
     bypass_samples = [
@@ -458,8 +472,16 @@ def _handle_one(finding: Finding,
     auth_hit: bool = bool(bypass_samples) and _auth_relevant(finding)
     if auth_hit and verdict != "confirmed":
         verdict = "confirmed"
+    hit_ev = next((e for e in matched_ev if (e.get("tainted") or e.get("policy"))),
+                  matched_ev[0] if matched_ev else {})
     rec = {**base, "verdict": verdict, "track_a": a, "track_b": b,
            "policy": p, "policy_used": policy_used,
+           "track_a_total": global_a, "track_b_total": global_b,
+           "policy_total": global_p, "attribution": attr.get("attribution", ""),
+           "framework": kind, "route": hit_ev.get("route", ""),
+           "method": hit_ev.get("method", ""),
+           "params_used": {str(k): str(v) for k, v in (pre_params or {}).items()},
+           "evidence": matched_ev[:10],
            "auth_bypass_hit": auth_hit,
            "routes_tried": result.get("routes_tried", 0),
            "probe_tail": stdout[-600:]}
@@ -700,6 +722,45 @@ def _store_confirmed_to_kb(config: Config, findings: list[Finding],
                 kb.store_confirmed(f)
     except Exception as exc:  # noqa: BLE001
         logger.warning("写入 KB 闭环失败（不影响动态结果）：%s", exc)
+
+
+def _write_pocs(findings: list[Finding], results: list[dict[str, Any]],
+                config: Config) -> None:
+    """把 confirmed 结果写为可分享/可重放的 PoC 文件（output/pocs/*.json + index.json）。"""
+    out_dir = config.paths.output_dir / "pocs"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("PoC 目录创建失败（忽略）：%s", exc)
+        return
+    index: dict[str, dict[str, Any]] = {}
+    for finding, dyn in zip(findings, results):
+        if dyn.get("verdict") != "confirmed":
+            continue
+        pid = hashlib.sha1(finding.id.encode()).hexdigest()[:16]
+        path = out_dir / f"{pid}.json"
+        try:
+            rel = os.path.relpath(str(path), str(Path(__file__).resolve().parents[2]))
+            rel = rel.replace("\\", "/")
+        except Exception:  # noqa: BLE001
+            rel = str(path)
+        poc = build_poc(finding, dyn, config, rel)
+        try:
+            path.write_text(json.dumps(poc, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            continue
+        dyn["poc_file"] = rel
+        index[finding.id] = {"file": rel, "rule_id": finding.rule_id,
+                             "route": dyn.get("route", ""), "method": dyn.get("method", "")}
+    try:
+        (out_dir / "index.json").write_text(json.dumps(
+            {"schema_version": "1.0",
+             "generated_at": datetime.now().isoformat(timespec="seconds"),
+             "pocs": index}, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    if index:
+        logger.info("PoC 已写出：%d 个 → %s", len(index), out_dir)
 
 
 # ---------------------------------------------------------------------------

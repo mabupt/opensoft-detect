@@ -26,10 +26,12 @@ class SinkCallTracker:
         self._sink_calls: list[dict[str, Any]] = []
         self._lock: threading.Lock = threading.Lock()
         self.current_finding_id: str = ""   # 探针执行期间由 runner 设置，给调用打标
+        self.current_route: dict[str, str] = {}   # 探针按路由驱动时记录当前 route/method
 
     def record_sink(self, sink_name: str, args: tuple[Any, ...],
                     kwargs: Optional[dict[str, Any]] = None,
-                    module: str = "", line: int = 0) -> None:
+                    module: str = "", line: int = 0,
+                    stack: Optional[list[tuple[str, int]]] = None) -> None:
         """追加一条 sink 调用事件（轨道A，无差别记录）。
 
         :param sink_name: sink 限定名（如 subprocess.Popen / eval）。
@@ -37,6 +39,7 @@ class SinkCallTracker:
         :param kwargs: 关键字实参。
         :param module: 触发模块名（可由包装器补充）。
         :param line: 触发行号（可空）。
+        :param stack: 目标工程内调用帧 [(file, line)...]（归因/证据用）。
         """
         rec: dict[str, Any] = {
             "sink_name": sink_name,
@@ -44,6 +47,9 @@ class SinkCallTracker:
             "ts": time.time(),
             "module": module,
             "line": line,
+            "stack": list(stack or [])[:6],
+            "route": self.current_route.get("route", ""),
+            "method": self.current_route.get("method", ""),
             # 只保存参数 repr 前 200 字符，防超大对象爆内存
             "args_repr": _repr_limited((args, kwargs or {})),
         }
