@@ -659,6 +659,9 @@ WORKSPACE = "/workspace"; _ROOT = @@ROOT@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
+# 以应用根目录为 cwd：StaticFiles(directory="static") / FileResponse("./static/...") 等相对路径
+if os.path.isdir(_ROOT):
+    os.chdir(_ROOT)
 from modules.dynamic_verification.import_hook import SinkPatcherFinder
 from modules.dynamic_verification.track_a import SinkCallTracker
 from modules.dynamic_verification.track_b import TaintChecker, TaintedString
@@ -726,6 +729,8 @@ WORKSPACE = "/workspace"; _ROOT = @@ROOT@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
+if os.path.isdir(_ROOT):
+    os.chdir(_ROOT)
 from fastapi.testclient import TestClient   # 先导入真实框架，再装缺包桩
 from modules.dynamic_verification.stubs import install_stub_finder
 install_stub_finder()
