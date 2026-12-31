@@ -334,6 +334,12 @@ def check_key_functions() -> list[str]:
         {"q": "__CAN__"}, prev_analysis="")
     expect("track_a" in usr_p and "next_params" in sys_p, "反馈闭环 prompt 构建异常")
 
+    # 12.5) __CAN__ 占位符替换（反馈闭环/参数规划的值里嵌入占位也应替换为 canary）
+    from modules.dynamic_verification.runner import _CANARY, _with_canary
+    expect(_with_canary("__CAN__") == _CANARY
+           and _with_canary("__CAN__' OR '1'='1") == _CANARY + "' OR '1'='1",
+           "canary 占位符替换异常")
+
     # 15) Bandit JSON 解析（CWE / 严重度 / 弱点分级 / 去重键）
     from modules.static_analysis.parsers import parse_bandit_json
     bandit_raw = {"results": [{
@@ -356,6 +362,24 @@ def check_key_functions() -> list[str]:
            and bf[0].rule_id == "B307:eval" and "eval(x)" in (bf[0].location.snippet or ""),
            "Bandit 解析异常")
     expect(bf[1].metadata.get("finding_kind") == "weakness", "Bandit 弱点分级未标记 B105")
+
+    # 16) sqlite3 代理打点（C 类型不可赋值 → 包装 connect + 代理 execute）
+    from modules.dynamic_verification.import_hook import SinkPatcherFinder
+    from modules.dynamic_verification.track_a import SinkCallTracker
+    from modules.dynamic_verification.track_b import TaintChecker
+    import sqlite3
+    ta, tb = SinkCallTracker(), TaintChecker()
+    tb.add_canary("__OSD_SMOKE_CANARY__")
+    pf = SinkPatcherFinder(ta, tb)
+    pf.install()
+    try:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE t (x TEXT)")
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM t WHERE x = '__OSD_SMOKE_CANARY__'")
+        expect(ta.call_count() >= 2 and tb.hit_count() >= 1, "sqlite3 SQL sink 代理打点异常")
+    finally:
+        pf.uninstall()
 
     print(f"[smoke] 关键函数断言：{total - len(failures)}/{total} 通过")
     return failures

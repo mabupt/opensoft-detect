@@ -79,7 +79,8 @@ class CodeQLRunner(AnalyzerBase):
             return []
 
         db_dir = self._prepare_db_dir(manifest)
-        reused: bool = (db_dir / "codeql-database.yml").is_file()
+        reused: bool = ((db_dir / "codeql-database.yml").is_file()
+                        and (db_dir / "db-python").is_dir())
         findings: list[Finding] = []
         try:
             if reused:
@@ -88,7 +89,9 @@ class CodeQLRunner(AnalyzerBase):
                 # 生成限定扫描范围的 codeql-config.yml（部分真实工程会使 autobuild
                 # 失败，见 _create_database 的自动回退）
                 config_path = self._write_scope_config(manifest)
-                self._create_database(target_root, db_dir, config_path)
+                scoped = [Path(e["path"]) for e in (manifest.get("scan_scope") or [])
+                          if e.get("path")]
+                self._create_database(target_root, db_dir, config_path, scoped)
             sarif_path = self._run_queries(db_dir)
             if sarif_path is not None:
                 raw: dict[str, Any] = json.loads(sarif_path.read_text(encoding="utf-8"))
@@ -97,6 +100,10 @@ class CodeQLRunner(AnalyzerBase):
         except Exception as exc:  # noqa: BLE001 - 引擎失败降级
             self.last_error = str(exc)
             logger.error("CodeQL 分析失败（已降级跳过）：%s", exc, exc_info=True)
+            if not reused:
+                # 清理半成品库，避免下次误判为可复用缓存
+                import shutil as _shutil
+                _shutil.rmtree(db_dir, ignore_errors=True)
         finally:
             if self.tool_cfg.codeql_cleanup_db:
                 self._cleanup_db(db_dir)
@@ -114,6 +121,10 @@ class CodeQLRunner(AnalyzerBase):
             sorted(str(e.get("path", "")) for e in (manifest.get("scan_scope") or [])))
         key = _h.sha256(key_src.encode()).hexdigest()[:12]
         db_dir = self.tool_cfg.codeql_database_dir / f"cache_{key}"
+        # 半成品（有 codeql-database.yml 但未 finalize / 无 db-python）不可复用，先清掉
+        if (db_dir / "codeql-database.yml").is_file() and not (db_dir / "db-python").is_dir():
+            import shutil as _shutil
+            _shutil.rmtree(db_dir, ignore_errors=True)
         db_dir.mkdir(parents=True, exist_ok=True)
         return db_dir
 
@@ -148,27 +159,68 @@ class CodeQLRunner(AnalyzerBase):
                     cfg, paths, len(ignore))
         return cfg
 
-    def _create_database(self, target_root: Path, db_dir: Path, config_path: Path) -> None:
-        """执行 ``codeql database create``，带"无 codescanning-config 回退"。
+    def _create_database(self, target_root: Path, db_dir: Path, config_path: Path,
+                         scoped_paths: Optional[list[Path]] = None) -> None:
+        """执行 ``codeql database create``，带两级回退。
 
-        实测：部分真实工程在带 ``--codescanning-config``（自动生成的 paths/
-        paths-ignore）时 autobuild 会异常退出；去掉该配置即可成功建库。
-        因此首次失败先清掉半成品库、改用全量建库重试一次。
+        1. 带自动生成的 ``--codescanning-config``；
+        2. 失败则清掉半成品、去配置全量建库重试一次（部分工程在带 config 时 autobuild 异常）；
+        3. 仍报 "could not process any of it"（部分工程的非 Python 杂项/目录结构会触发
+           extractor 的 RecursionError，所有文件提取失败）→ 把 scan_scope 的 .py 文件按原相对
+           路径暂存到临时目录作为 source-root 再建库；SARIF 里的相对路径与原工程一致。
 
         :param target_root: 目标工程根目录。
         :param db_dir: 数据库输出目录。
         :param config_path: codeql-config.yml 路径。
-        :raises RuntimeError: 两次尝试均失败。
+        :param scoped_paths: scan_scope 文件绝对路径（第三级回退用）。
+        :raises RuntimeError: 所有尝试均失败。
         """
+        import shutil as _shutil
         try:
             self._run_create_cmd(target_root, db_dir, [config_path])
         except RuntimeError:
             logger.warning("带 codescanning-config 建库失败，已回退为全量建库（重试一次）：%s",
                            config_path)
-            import shutil as _shutil
             _shutil.rmtree(db_dir, ignore_errors=True)   # 清掉半成品
-            self._run_create_cmd(target_root, db_dir, [])
+            try:
+                self._run_create_cmd(target_root, db_dir, [])
+            except RuntimeError as exc2:
+                msg = str(exc2).lower()
+                if scoped_paths and ("could not process any of it" in msg
+                                     or "no-source-code" in msg):
+                    staged = self._stage_py_only(target_root, scoped_paths)
+                    try:
+                        logger.warning("全量建库仍失败（Python extractor 未处理任何文件），"
+                                       "改用仅 .py 文件暂存目录作 source-root 重试：%s", staged)
+                        _shutil.rmtree(db_dir, ignore_errors=True)
+                        self._run_create_cmd(staged, db_dir, [])
+                    finally:
+                        _shutil.rmtree(staged, ignore_errors=True)
+                else:
+                    raise
         logger.info("CodeQL 数据库已创建：%s", db_dir)
+
+    @staticmethod
+    def _stage_py_only(target_root: Path, scoped_paths: list[Path]) -> Path:
+        """把 scan_scope 中的 .py 文件按原相对路径复制到临时目录（CodeQL 兜底 source-root）。"""
+        import shutil as _shutil
+        import tempfile as _tempfile
+        root = Path(target_root).resolve()
+        stage = Path(_tempfile.mkdtemp(prefix="codeql_src_"))
+        for p in scoped_paths:
+            try:
+                if p.suffix != ".py" or not p.is_file():
+                    continue
+                rel = p.resolve().relative_to(root)
+            except (OSError, ValueError):
+                continue
+            dest = stage / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                _shutil.copyfile(p, dest)
+            except OSError:
+                continue
+        return stage
 
     def _run_create_cmd(self, target_root: Path, db_dir: Path,
                         config_args: list[Path]) -> None:

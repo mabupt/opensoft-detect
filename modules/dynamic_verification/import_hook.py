@@ -83,6 +83,48 @@ DEFAULT_ENABLED_SINKS: frozenset[str] = frozenset(
      "Template", "from_string", "render_template_string"})
 
 
+class _SqliteProxy:
+    """sqlite3 Connection/Cursor 透明代理：C 类型属性不可赋值，只能包一层拦截 SQL 执行。"""
+
+    _SINKS: tuple[str, ...] = ("execute", "executemany", "executescript")
+
+    def __init__(self, obj: Any, finder: "SinkPatcherFinder") -> None:
+        object.__setattr__(self, "_obj", obj)
+        object.__setattr__(self, "_finder", finder)
+        object.__setattr__(self, "_wrapped", {})
+
+    def __getattr__(self, name: str) -> Any:
+        obj = object.__getattribute__(self, "_obj")
+        finder = object.__getattribute__(self, "_finder")
+        attr = getattr(obj, name)
+        if name in self._SINKS and callable(attr):
+            wrapped = object.__getattribute__(self, "_wrapped")
+            if name not in wrapped:
+                wrapped[name] = finder._wrap(name, attr)
+            return wrapped[name]
+        if name == "cursor" and callable(attr):
+            def _cursor(*args: Any, **kwargs: Any) -> "_SqliteProxy":
+                return _SqliteProxy(attr(*args, **kwargs), finder)
+            return _cursor
+        return attr
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_obj", "_finder", "_wrapped"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_obj"), name, value)
+
+    def __enter__(self) -> "_SqliteProxy":
+        object.__getattribute__(self, "_obj").__enter__()
+        return self
+
+    def __exit__(self, *args: Any) -> Any:
+        return object.__getattribute__(self, "_obj").__exit__(*args)
+
+    def __iter__(self) -> Any:
+        return iter(object.__getattribute__(self, "_obj"))
+
+
 def sink_name_of(qualified: str) -> str:
     """由限定名取末段 sink 名（os.system -> system）。"""
     return qualified.rsplit(".", 1)[-1]
@@ -129,6 +171,7 @@ class SinkPatcherFinder:
         # 备份用于 uninstall 恢复
         self._builtin_backup: dict[str, Any] = {}
         self._carrier_backup: dict[str, dict[str, Any]] = {}
+        self._sqlite_backup: list[tuple[Any, Any]] = []
         self._installed: bool = False
 
     # ------------------------------------------------------------------
@@ -146,6 +189,7 @@ class SinkPatcherFinder:
         self._register_carrier_originals()
         self._patch_builtins()          # 第一层：直接替换 builtins
         self._patch_carriers()          # 第二层：承载模块属性
+        self._patch_sqlite_connect()    # 第二层补充：sqlite3 C 类型不可赋值 → 代理 connect
         self._patch_already_loaded()    # 第三层：兜底扫描 sys.modules
         if not any(m is self for m in sys.meta_path):
             sys.meta_path.insert(0, self)   # 第四层：拦截晚加载目标模块
@@ -177,6 +221,13 @@ class SinkPatcherFinder:
             except Exception:  # noqa: BLE001
                 pass
         self._builtin_backup.clear()
+        # 恢复 sqlite3.connect
+        for mod, orig in self._sqlite_backup:
+            try:
+                mod.connect = orig
+            except Exception:  # noqa: BLE001
+                pass
+        self._sqlite_backup.clear()
         # 从 meta_path 移除
         sys.meta_path = [m for m in sys.meta_path if m is not self]
         self._installed = False
@@ -262,6 +313,28 @@ class SinkPatcherFinder:
                         setattr(obj, attr, self._wrap(attr, orig))
                 except (AttributeError, TypeError) as exc:
                     logger.debug("打点 %s.%s 失败：%s", key, attr, exc)
+
+    def _patch_sqlite_connect(self) -> None:
+        """包装 sqlite3.connect / dbapi2.connect 返回代理连接（C 类型本身无法打点）。"""
+        try:
+            import sqlite3
+            import sqlite3.dbapi2 as dbapi2
+        except Exception:  # noqa: BLE001
+            return
+        for mod in (sqlite3, dbapi2):
+            orig = getattr(mod, "connect", None)
+            if not callable(orig) or any(m is mod for m, _ in self._sqlite_backup):
+                continue
+            finder = self
+
+            def _connect(*args: Any, __orig: Any = orig, **kwargs: Any) -> _SqliteProxy:
+                return _SqliteProxy(__orig(*args, **kwargs), finder)
+
+            try:
+                mod.connect = _connect
+                self._sqlite_backup.append((mod, orig))
+            except (AttributeError, TypeError):
+                continue
 
     def _patch_already_loaded(self) -> None:
         """第三层（兜底）：扫描 sys.modules，替换已绑定危险函数的模块属性。"""

@@ -113,6 +113,11 @@ def _policy_relevant(finding: Finding, result: dict) -> bool:
     return False
 
 
+def _with_canary(value: Any) -> str:
+    """把 LLM 参数值里的 __CAN__ 占位符替换为真实 canary 令牌（支持嵌入值）。"""
+    return str(value).replace("__CAN__", _CANARY)
+
+
 def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
     """让 LLM 依据代码上下文决定"哪个参数、什么值"能流到 sink。
 
@@ -149,10 +154,7 @@ def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
         params_raw = resp.get("params") or {}
         params: dict[str, str] = {}
         for k, v in list(params_raw.items())[:12]:
-            val = str(v)
-            if val.strip() == "__CAN__":
-                val = _CANARY
-            params[str(k)] = val
+            params[str(k)] = _with_canary(v)
         return params
     except Exception as exc:  # noqa: BLE001 - LLM 失败回退 AST 通配
         _LLM_DOWN = True
@@ -630,7 +632,7 @@ def _run_feedback_loop(candidates: list[Finding], results: list[dict[str, Any]],
                 stats["rounds"] += 1
             analysis = str(resp.get("analysis") or "")[:800]
             raw_next = resp.get("next_params") or {}
-            next_params = ({str(k): str(v) for k, v in raw_next.items()}
+            next_params = ({str(k): _with_canary(v) for k, v in raw_next.items()}
                            if isinstance(raw_next, dict) else {})
             give_up = bool(resp.get("give_up"))
             attempt: dict[str, Any] = {
