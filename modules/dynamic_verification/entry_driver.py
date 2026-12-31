@@ -203,6 +203,58 @@ if _app is None or not hasattr(_app, "test_client"):
     print(json.dumps({"error": "no_flask_app", "detail": "未找到 Flask app 实例"}))
     sys.exit(0)
 
+# 通用认证装饰器绕过：@functools.wraps 包装的视图（如自定义 token_required）解开到原函数，
+# 并为缺失的必需参数（如 current_user）注入占位对象——模拟已认证用户访问受保护路由。
+class _ProbeDummy:
+    def __init__(self, *a, **kw):
+        self.id = 1
+        self.is_authenticated = True
+        self.is_active = True
+        self.is_anonymous = False
+        self.is_admin = True
+        self.username = "probe"
+        self.email = "probe@example.com"
+    def __getattr__(self, _n):
+        return _ProbeDummy()
+    def __bool__(self):
+        return True
+    def __int__(self):
+        return 1
+    def __str__(self):
+        return "probe"
+    def __call__(self, *a, **kw):
+        return _ProbeDummy()
+try:
+    import inspect as _inspect
+    for _ep, _view in list(_app.view_functions.items()):
+        _raw = _view
+        _seen = set()
+        while hasattr(_raw, "__wrapped__") and id(_raw) not in _seen:
+            _seen.add(id(_raw))
+            _raw = _raw.__wrapped__
+        if _raw is _view:
+            continue
+        try:
+            _params = _inspect.signature(_raw).parameters
+        except Exception:
+            _params = {}
+        def _make_view(_fn=_raw, _ps=_params):
+            def _view_proxy(**kw):
+                call_kw = {}
+                for _n, _p in _ps.items():
+                    if _n in ("self", "cls"):
+                        continue
+                    if _n in kw:
+                        call_kw[_n] = kw[_n]
+                    elif _p.kind in (_p.POSITIONAL_OR_KEYWORD, _p.KEYWORD_ONLY) \
+                            and _p.default is _p.empty:
+                        call_kw[_n] = _ProbeDummy()
+                return _fn(**call_kw)
+            return _view_proxy
+        _app.view_functions[_ep] = _make_view()
+except Exception:
+    pass
+
 _client = _app.test_client()
 PARAMS = @@PARAMS@@
 COOKIES = @@COOKIES@@
