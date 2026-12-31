@@ -591,6 +591,11 @@ def check_key_functions() -> list[str]:
                        severity=Severity.HIGH)
     expect(not dynamic_findings_from_evidence([ev_item], [exist_ev], fake_cfg),
            "动态独立发现未与已有 Finding 去重")
+    _ev_ssrf1 = dict(ev_item, sink="get")
+    _ev_ssrf2 = dict(ev_item, sink="request")
+    _dup_ev = dynamic_findings_from_evidence([_ev_ssrf1, _ev_ssrf2], [], fake_cfg)
+    expect(len(_dup_ev) == 1,
+           "同位置同类别不同 sink 的动态独立发现应去重")
     # PoC 记录缺包桩列表；DAST XSS Finding 带 framework/entry/request 供 PoC 复用
     from modules.dynamic_verification.evidence import build_poc
     poc_d = build_poc(f_ev, {"verdict": "confirmed", "route": "/q", "method": "GET",

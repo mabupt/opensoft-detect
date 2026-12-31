@@ -441,7 +441,7 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 location_kind = "route_handler"
             elif not host_file:
                 continue
-            key = (host_file, line, sink, route, method, location_kind)
+            key = (host_file, line, cat, route, method, location_kind)
             if key in seen:
                 continue
             # 与已有 Finding 去重（位置邻近或同类别同路由）

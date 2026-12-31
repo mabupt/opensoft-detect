@@ -289,6 +289,17 @@ except Exception:
     pass
 
 _rules = []
+def _do_call(_m, _p, _kind, _params, _headers):
+    if _m == "GET":
+        _client.get(_p, query_string=_params, headers=_headers)
+    elif _m == "DELETE":
+        _client.delete(_p, query_string=_params, headers=_headers)
+    else:
+        _fn = getattr(_client, _m.lower(), None) or _client.post
+        if _kind == "json":
+            _fn(_p, json=_params, headers=_headers)
+        else:
+            _fn(_p, data=_params, headers=_headers)
 if REPLAY:
     _r = REPLAY
     _p = str(_r.get("route") or "/")
@@ -302,16 +313,10 @@ if REPLAY:
     pc.current_route = ta.current_route
     try:
         _kind = str(_r.get("kind") or "")
-        if _m == "POST":
-            if _kind == "json":
-                _client.post(_p, json=_params, headers=_rh)
-            else:
-                _client.post(_p, data=_params, headers=_rh)
-        else:
-            _client.get(_p, query_string=_params, headers=_rh)
+        _do_call(_m, _p, _kind, _params, _rh)
         out["routes_tried"] = 1
         _rq = {"route": _p, "method": _m,
-               "kind": _kind or ("form" if _m == "POST" else "query"),
+               "kind": _kind or ("form" if _m in ("POST", "PUT", "PATCH", "DELETE") else "query"),
                "params": _params}
         if _rcookies:
             _rq["cookies"] = _rcookies
@@ -323,7 +328,7 @@ else:
 for _rule in _rules:
     if out["routes_tried"] >= MAX_ROUTES:
         break
-    allowed = sorted(_rule.methods & {"GET", "POST"})
+    allowed = sorted(_rule.methods & {"GET", "POST", "PUT", "PATCH", "DELETE"})
     if not allowed:
         continue
     _path = _rule.rule
@@ -335,36 +340,7 @@ for _rule in _rules:
         tb.current_route = ta.current_route
         pc.current_route = ta.current_route
         try:
-            if _m == "POST":
-                if _JB:
-                    _jb = dict(_JB)
-                    _jb.update(PARAMS or {})
-                    _rq = {"route": _path, "method": _m, "kind": "json",
-                           "params": {str(_k): str(_v) for _k, _v in _jb.items()}}
-                    if _COOKIES:
-                        _rq["cookies"] = dict(_COOKIES)
-                    _REQS.append(_rq)
-                    _client.post(_path, json=_jb, headers=_hdrs)
-                    out["routes_tried"] += 1
-                    continue
-                _form = {"username": "probe", "serialized_data": _payload or "x",
-                         "comment": "x", "name": "x", "val": "x",
-                         "password": "__OSD_CANARY_7f3a__",
-                         "search": "__OSD_CANARY_7f3a__",
-                         "q": "__OSD_CANARY_7f3a__",
-                         "url": "http://127.0.0.1:1/",
-                         "template": "__OSD_CANARY_7f3a__",
-                         "code": "__OSD_CANARY_7f3a__",
-                         "filename": "__OSD_CANARY_7f3a__",
-                         "cmd": "__OSD_CANARY_7f3a__"}
-                _form.update(PARAMS or {})
-                _rq = {"route": _path, "method": _m, "kind": "form",
-                       "params": {str(_k): str(_v) for _k, _v in _form.items()}}
-                if _COOKIES:
-                    _rq["cookies"] = dict(_COOKIES)
-                _REQS.append(_rq)
-                _client.post(_path, data=_form, headers=_hdrs)
-            else:
+            if _m == "GET" or _m == "DELETE":
                 _qs = {"id": "1", "name": "x", "cmd": "__OSD_CANARY_7f3a__",
                        "url": "http://127.0.0.1:1/",
                        "search": "__OSD_CANARY_7f3a__",
@@ -384,7 +360,34 @@ for _rule in _rules:
                 if _COOKIES:
                     _rq["cookies"] = dict(_COOKIES)
                 _REQS.append(_rq)
-                _client.get(_path, query_string=_qs, headers=_hdrs)
+                _do_call(_m, _path, "query", _qs, _hdrs)
+            elif _JB:
+                _jb = dict(_JB)
+                _jb.update(PARAMS or {})
+                _rq = {"route": _path, "method": _m, "kind": "json",
+                       "params": {str(_k): str(_v) for _k, _v in _jb.items()}}
+                if _COOKIES:
+                    _rq["cookies"] = dict(_COOKIES)
+                _REQS.append(_rq)
+                _do_call(_m, _path, "json", _jb, _hdrs)
+            else:
+                _form = {"username": "probe", "serialized_data": _payload or "x",
+                         "comment": "x", "name": "x", "val": "x",
+                         "password": "__OSD_CANARY_7f3a__",
+                         "search": "__OSD_CANARY_7f3a__",
+                         "q": "__OSD_CANARY_7f3a__",
+                         "url": "http://127.0.0.1:1/",
+                         "template": "__OSD_CANARY_7f3a__",
+                         "code": "__OSD_CANARY_7f3a__",
+                         "filename": "__OSD_CANARY_7f3a__",
+                         "cmd": "__OSD_CANARY_7f3a__"}
+                _form.update(PARAMS or {})
+                _rq = {"route": _path, "method": _m, "kind": "form",
+                       "params": {str(_k): str(_v) for _k, _v in _form.items()}}
+                if _COOKIES:
+                    _rq["cookies"] = dict(_COOKIES)
+                _REQS.append(_rq)
+                _do_call(_m, _path, "form", _form, _hdrs)
             out["routes_tried"] += 1
         except Exception:
             pass
@@ -1604,6 +1607,60 @@ class EntryDriver:
             val = raw.decode("latin1") if not is_yaml else canary
         return {k: val for k in sorted(keys)}
 
+    @staticmethod
+    def _json_body_payloads(finding: Finding) -> dict[str, str]:
+        """通用 JSON body 载荷：Finding 所在函数读取 get_json / request.json / api.payload 时，
+        按函数内 ``.get('k')`` / ``['k']`` 提取键并生成带 canary 的值（url/cmd/template/path 用对应载荷）。
+
+        反序列化 Finding 走专用 pickle/yaml 载荷（_deser_json_payloads）。
+        """
+        deser = EntryDriver._deser_json_payloads(finding)
+        if deser:
+            return deser
+        fp = Path(str(finding.file_path or ""))
+        try:
+            src = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return {}
+        snippet = src
+        try:
+            import ast as _ast
+            tree = _ast.parse(src)
+            line = int(getattr(getattr(finding, "location", None), "start_line", 0) or 0)
+            best = None
+            for node in _ast.walk(tree):
+                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    end = getattr(node, "end_lineno", None) or node.lineno
+                    if node.lineno <= line <= end and (best is None or
+                                                       (end - node.lineno) <
+                                                       (best[1] - best[0])):
+                        best = (node.lineno, end)
+            if best:
+                snippet = "\n".join(src.splitlines()[best[0] - 1:best[1]])
+        except Exception:  # noqa: BLE001
+            pass
+        if not any(t in snippet for t in ("get_json", "request.json", "api.payload")):
+            return {}
+        keys = set(re.findall(r"\.get\s*\(\s*['\"]([A-Za-z_][\w-]*)['\"]", snippet))
+        keys |= set(re.findall(r"\[\s*['\"]([A-Za-z_][\w-]*)['\"]\s*\]", snippet))
+        if not keys:
+            return {}
+        canary = "__OSD_CANARY_7f3a__"
+        out: dict[str, str] = {}
+        for k in sorted(keys)[:30]:
+            kl = k.lower()
+            if any(w in kl for w in ("url", "uri", "link", "endpoint")):
+                out[k] = "http://127.0.0.1:1/" + canary
+            elif "cmd" in kl or "command" in kl:
+                out[k] = canary + "; id"
+            elif "template" in kl:
+                out[k] = "{{7*7}}" + canary
+            elif any(w in kl for w in ("path", "filename", "file")):
+                out[k] = "../../" + canary
+            else:
+                out[k] = canary
+        return out
+
     def build_probe_script(self, finding: Finding, workspace_root: Path,
                            target_root: Optional[Path] = None,
                            app_file: Optional[str] = None,
@@ -1623,7 +1680,7 @@ class EntryDriver:
         container_path: str = self._to_container(
             Path(app_file or finding.file_path), workspace_root, target_root)
         cookies = self._deser_cookie_payloads(finding)
-        json_body = self._deser_json_payloads(finding)
+        json_body = self._json_body_payloads(finding)
         return (_FLASK_PROBE_TEMPLATE
                 .replace("@@FILE@@", json.dumps(container_path))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))

@@ -23,9 +23,22 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Optional
 
 LINE_TOL = 10
+
+#: 项目“走深”主攻的可由静态+动态证据闭环的漏洞类别（用于 --scope core 子集评测）
+CORE_CLASSES: frozenset[str] = frozenset({
+    "sql_injection", "command_injection", "code_injection", "path_traversal",
+    "ssrf", "xxe", "insecure_deserialization", "server_side_template_injection",
+    "ssti", "weak_cryptography", "weak_hash", "weak_prng", "insecure_randomness",
+    "xss", "reflected_xss", "stored_xss", "dom_xss",
+})
+CORE_CWES: frozenset[str] = frozenset({
+    "CWE-89", "CWE-78", "CWE-77", "CWE-94", "CWE-95", "CWE-22", "CWE-23", "CWE-36",
+    "CWE-918", "CWE-611", "CWE-827", "CWE-502", "CWE-1336", "CWE-327", "CWE-328",
+    "CWE-916", "CWE-759", "CWE-330", "CWE-338", "CWE-79", "CWE-80",
+})
 
 
 def canon_cwe(value: str) -> str:
@@ -72,9 +85,11 @@ def _matches(finding: dict[str, Any], rel: str, line: int, cwes: set[str],
 
 def evaluate(gt: dict[str, Any], root: Path, findings_raw: Any,
              include_deps: bool = False,
-             include_excluded: bool = False) -> dict[str, Any]:
+             include_excluded: bool = False,
+             classes: Optional[Iterable[str]] = None) -> dict[str, Any]:
     items: list[dict[str, Any]] = findings_raw.get("findings", findings_raw) \
         if isinstance(findings_raw, dict) else findings_raw
+    scope: Optional[set[str]] = set(classes) if classes else None
     findings: list[dict[str, Any]] = []
     for f in items:
         if not include_deps and str(f.get("tool", "")).lower() == "pip_audit":
@@ -86,16 +101,25 @@ def evaluate(gt: dict[str, Any], root: Path, findings_raw: Any,
             continue
         rel = _norm_rel(f.get("file_path", ""), root)
         loc = f.get("location") or {}
+        cwes = {canon_cwe(c) for c in f.get("cwe_ids") or []}
+        if scope is not None:
+            fcat = str(f.get("category") or "").strip()
+            if fcat not in scope and not (cwes & CORE_CWES):
+                continue
         findings.append({
             "rel": rel,
             "line": int(loc.get("start_line") or 0),
-            "cwes": {canon_cwe(c) for c in f.get("cwe_ids") or []},
+            "cwes": cwes,
             "tool": f.get("tool", ""),
             "rule": f.get("rule_id", ""),
             "raw": f,
         })
 
     entries = [e for e in gt.get("findings", []) if e.get("scoring") != "non_scoring"]
+    if scope is not None:
+        entries = [e for e in entries
+                   if str(e.get("vulnerability_class") or "") in scope
+                   or canon_cwe(str(e.get("primary_cwe") or "")) in CORE_CWES]
     vulns = [e for e in entries if e.get("is_vulnerable")]
     traps = [e for e in entries if not e.get("is_vulnerable")]
 
@@ -166,6 +190,7 @@ def evaluate(gt: dict[str, Any], root: Path, findings_raw: Any,
             if str(e.get("id")) not in {str(x.get("id")) for _, x in tp_pairs})),
         "trap_hits_by_class": dict(Counter(
             str(e.get("vulnerability_class") or "unknown") for _, e in trap_pairs)),
+        "scope": sorted(scope) if scope is not None else "all",
     }
 
 
@@ -178,11 +203,19 @@ def main() -> int:
     ap.add_argument("--include-deps", action="store_true")
     ap.add_argument("--include-excluded", action="store_true",
                     help="把 LLM/动态排除的 false_positive 也计入预测（默认不计）")
+    ap.add_argument("--scope", choices=["all", "core"], default="all",
+                    help="core=只评闭环主攻类别（注入/反序列化/SSTI/弱加密/XSS）")
+    ap.add_argument("--classes", default="", help="逗号分隔自定义漏洞类别子集")
     args = ap.parse_args()
     gt = json.loads(Path(args.gt).read_text(encoding="utf-8"))
     raw = json.loads(Path(args.findings).read_text(encoding="utf-8"))
+    _classes: Optional[list[str]] = None
+    if args.classes:
+        _classes = [c.strip() for c in args.classes.split(",") if c.strip()]
+    elif args.scope == "core":
+        _classes = sorted(CORE_CLASSES)
     res = evaluate(gt, Path(args.root), raw, include_deps=args.include_deps,
-                   include_excluded=args.include_excluded)
+                   include_excluded=args.include_excluded, classes=_classes)
     line = (f"[{res['repo_id']}] findings={res['findings_total']} "
             f"TP={res['tp']} FN={res['fn']} FP={res['fp']} (trap {res['fp_trap']} + "
             f"unmatched {res['fp_unmatched']}) TN={res['tn']} | "

@@ -69,7 +69,12 @@
   硬编码凭据/密钥类 FP 降为 `unverified`（报告归 possible，进入复核）；prompt v1.8 明确
   SECRET_KEY 等实际使用密钥即使位于 config/初始化/测试种子也应判 TP，FP 必须 high 置信。
 - **RealVuln 评测**：新增 `--include-excluded`（默认不把 LLM 排除项计入预测），输出增加
-  `tp_by_class / missed_by_class / trap_hits_by_class`，双口径对照避免虚高。
+  `tp_by_class / missed_by_class / trap_hits_by_class`，双口径对照避免虚高；新增 `--scope core`
+  对闭环主攻类别（注入/反序列化/SSTI/弱加密/XSS）同时过滤 GT 与预测做子集评测。
+- **Flask 动态探针泛化**：支持 PUT/PATCH/DELETE 方法；任意类别 Finding 只要所在函数读取
+  `get_json()/request.json/api.payload` 即生成 JSON body 载荷（url/cmd/template/path 使用对应
+  攻击载荷），并在同位置同类别多 sink 证据时对动态独立发现去重（threatbyte `/api/v1/update_picture`
+  SSRF 动态 confirmed + PoC 复验通过）。
 
 ### 已知限制
 
