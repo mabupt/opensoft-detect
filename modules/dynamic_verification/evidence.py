@@ -24,6 +24,7 @@ _SINK_FAMILY: dict[str, str] = {
     "execute": "sql_injection", "executemany": "sql_injection", "executescript": "sql_injection",
     "eval": "code_injection", "exec": "code_injection", "compile": "code_injection",
     "loads": "deserialization", "load": "deserialization",
+    "unsafe_load": "deserialization",
     "open": "path_traversal", "remove": "path_traversal", "rmdir": "path_traversal",
     "unlink": "path_traversal", "rmtree": "path_traversal", "move": "path_traversal",
     "copy": "path_traversal", "copy2": "path_traversal",
@@ -214,7 +215,11 @@ def _sink_compatible(ev: dict[str, Any], cats: set[str]) -> bool:
     sc = _SINK_FAMILY.get(str(ev.get("sink") or ""))
     if not sc or not cats:
         return True
-    return sc in cats
+    if sc in cats:
+        return True
+    if sc == "weak_hash" and "weak_crypto" in cats:
+        return True
+    return False
 
 
 def evidence_matches_finding(ev: dict[str, Any], finding: Finding,
@@ -333,6 +338,20 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 "stubbed": stubbed[:50],
                 "evidence_detail": [ev],
             }
+            req = ev.get("_request")
+            if isinstance(req, dict) and req.get("route"):
+                dyn["request"] = {
+                    "route": str(req.get("route") or route),
+                    "method": str(req.get("method") or method),
+                    "kind": str(req.get("kind") or ""),
+                    "params": dict(req.get("params") or {}),
+                }
+            else:
+                dyn["request"] = {"route": route, "method": method,
+                                  "kind": "", "params": dict(ev.get("_params") or {})}
+            entry_meta = ev.get("_entry")
+            if isinstance(entry_meta, dict) and entry_meta:
+                dyn["entry"] = entry_meta
             f = Finding(
                 id=f"DYNAMIC@{host_file}@{rule_id}@{line}",
                 tool=ToolName.DYNAMIC, rule_id=rule_id,
@@ -340,7 +359,7 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 severity=severity,
                 message=(f"动态探针在 {method} {route} 触发 sink {sink}：请求输入（canary）"
                          f"到达危险调用 {Path(host_file).name}:{line}（track_b 强证据）。"),
-                cwe_ids=[cwe], file_path=host_file,
+                cwe_ids=[cwe], category=cat, file_path=host_file,
                 location=Location(file_path=host_file, start_line=line, end_line=line),
                 confidence=ConfidenceLevel.MEDIUM if stubbed else ConfidenceLevel.HIGH,
                 status=VulnerabilityStatus.DYNAMIC_CONFIRMED,

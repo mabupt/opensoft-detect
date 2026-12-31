@@ -328,21 +328,39 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
                         dynamic.get("skip_reason") or dynamic.get("detail", "")[:60])
 
     _write_pocs(candidates, results, config)
+    # 无候选（静态 0 告警或全 FP）时做一次应用级路由扫描，仍可动态独立发现
+    route_scan_evidence: list[dict[str, Any]] = []
+    if attempt and docker_ok and image_ok and not candidates:
+        try:
+            route_scan_evidence = _run_route_scan(manifest, config, executor, scratch, driver)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("无候选路由扫描异常（忽略）：%s", exc)
     # P1：动态独立发现——强证据（track_b）且不与已有 Finding 重合 → 新增 Finding + PoC
-    raw_evidence: list[dict[str, Any]] = []
+    raw_evidence: list[dict[str, Any]] = list(route_scan_evidence)
     for f, dyn in zip(candidates, results):
         ev_all = dyn.pop("_all_evidence", None)
+        all_reqs = dyn.pop("_all_requests", None)
         if not isinstance(ev_all, list) or not ev_all:
             continue
         base_params = dyn.get("params_used") or {}
         framework = dyn.get("framework", "")
         stubbed = list(dyn.get("stubbed") or [])
+        entry_meta = dyn.get("entry") or {}
+        reqs = all_reqs if isinstance(all_reqs, list) else []
         for e in ev_all:
             if isinstance(e, dict):
                 item = dict(e)
                 item["_framework"] = framework
                 item["_params"] = base_params
                 item["_stubbed"] = stubbed
+                item["_entry"] = entry_meta
+                _rq = next((r for r in reqs if isinstance(r, dict)
+                            and str(r.get("route") or "") == str(e.get("route") or "")
+                            and str(r.get("method") or "").upper()
+                            == str(e.get("method") or "").upper()), None)
+                if _rq is not None:
+                    item["_request"] = _rq
+                    item["_params"] = dict(_rq.get("params") or {})
                 raw_evidence.append(item)
     if raw_evidence:
         new_findings = dynamic_findings_from_evidence(raw_evidence, findings, config)
@@ -547,6 +565,7 @@ def _handle_one(finding: Finding,
            "stubbed": list(result.get("stubbed") or [])[:50],
            "evidence": matched_ev[:10],
            "_all_evidence": result.get("evidence") if isinstance(result.get("evidence"), list) else None,
+           "_all_requests": result.get("requests") if isinstance(result.get("requests"), list) else None,
            "auth_bypass_hit": auth_hit,
            "routes_tried": result.get("routes_tried", 0),
            "probe_tail": stdout[-600:]}
@@ -787,6 +806,82 @@ def _store_confirmed_to_kb(config: Config, findings: list[Finding],
                 kb.store_confirmed(f)
     except Exception as exc:  # noqa: BLE001
         logger.warning("写入 KB 闭环失败（不影响动态结果）：%s", exc)
+
+
+def _run_route_scan(manifest: dict[str, Any], config: Config,
+                    executor: DockerExecutor, scratch: Path,
+                    driver: EntryDriver) -> list[dict[str, Any]]:
+    """无候选路由扫描：利用探针枚举应用全部路由并注入 canary，返回 evidence 列表。"""
+    from modules.dynamic_verification.entry_driver import (
+        detect_project_entry, detect_project_entry_fastapi,
+        detect_project_entry_flask)
+    target = Path(manifest.get("target") or ".").resolve()
+    entry = detect_project_entry(target)
+    kind = "django"
+    if entry is None:
+        entry = detect_project_entry_fastapi(target)
+        kind = "fastapi"
+    if entry is None:
+        entry = detect_project_entry_flask(target)
+        kind = "flask"
+    if entry is None:
+        logger.info("无候选路由扫描：未定位 Flask/FastAPI/Django 工程入口，跳过。")
+        return []
+    app_file = str(entry.get("app_file") or target)
+    dummy = Finding(
+        id="ROUTE_SCAN", tool=ToolName.DYNAMIC, rule_id="dynamic/route-scan",
+        message="route scan", file_path=app_file, severity=Severity.INFO,
+        location=Location(file_path=app_file, start_line=1, end_line=1),
+    )
+    if kind == "flask":
+        script = driver.build_probe_script(dummy, config.paths.workspace_root, config.target,
+                                           app_file=entry.get("app_file"), params={})
+        pip: list[str] = ["flask"]
+        run_timeout = 120
+    elif kind == "fastapi":
+        script = driver.build_fastapi_probe(dummy, config.paths.workspace_root, entry, params={})
+        pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
+        run_timeout = 300
+    else:
+        script = driver.build_django_http_probe(dummy, config.paths.workspace_root, entry,
+                                                params={}, routes_override=[])
+        pip = []
+        run_timeout = 240
+    for dep in _app_requires(target):
+        if dep.lower() not in {p.lower() for p in pip}:
+            pip.append(dep)
+    sp = scratch / "route_scan.py"
+    sp.write_text(script, encoding="utf-8")
+    res = executor.run_script(config.paths.workspace_root, sp, pip_install=pip,
+                              timeout=run_timeout, protect=[config.target])
+    stdout = (res.stdout or "") + (res.stderr or "")
+    result = EntryDriver.parse_result(stdout)
+    if result is None or "error" in result:
+        logger.info("无候选路由扫描未产出探针结果：%s",
+                    (str(result.get("detail"))[:200] if isinstance(result, dict) else stdout[-200:]))
+        return []
+    evs = result.get("evidence") or []
+    reqs = result.get("requests") or []
+    stubbed = list(result.get("stubbed") or [])
+    out: list[dict[str, Any]] = []
+    for e in evs:
+        if not isinstance(e, dict):
+            continue
+        item = dict(e)
+        item["_framework"] = kind
+        item["_entry"] = entry
+        item["_stubbed"] = stubbed
+        rq = next((r for r in reqs if isinstance(r, dict)
+                   and str(r.get("route") or "") == str(e.get("route") or "")
+                   and str(r.get("method") or "").upper()
+                   == str(e.get("method") or "").upper()), None)
+        if rq is not None:
+            item["_request"] = rq
+            item["_params"] = dict(rq.get("params") or {})
+        out.append(item)
+    logger.info("无候选路由扫描完成：入口=%s，routes_tried=%s，evidence=%d",
+                kind, result.get("routes_tried"), len(out))
+    return out
 
 
 def _write_pocs(findings: list[Finding], results: list[dict[str, Any]],

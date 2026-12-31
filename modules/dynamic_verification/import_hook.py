@@ -57,6 +57,9 @@ CARRIER_SINKS: dict[str, tuple[str, ...]] = {
     "requests": ("get", "post", "put", "delete", "patch", "head", "request"),
     "urllib.request": ("urlopen",),
     "httpx": ("get", "post", "request"),
+    "aiohttp": ("get", "post", "put", "delete", "patch", "request"),
+    # 不安全 YAML 反序列化
+    "yaml": ("load", "unsafe_load"),
     # XXE / 不安全 XML 解析
     "xml.etree.ElementTree": ("fromstring", "parse", "XML", "iterparse"),
     "xml.dom.minidom": ("parse", "parseString"),

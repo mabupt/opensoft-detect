@@ -202,6 +202,13 @@ for _rule in _rules:
             if _m == "POST":
                 _form = {"username": "probe", "serialized_data": _payload or "x",
                          "comment": "x", "name": "x", "val": "x",
+                         "password": "__OSD_CANARY_7f3a__",
+                         "search": "__OSD_CANARY_7f3a__",
+                         "q": "__OSD_CANARY_7f3a__",
+                         "url": "http://127.0.0.1:1/",
+                         "template": "__OSD_CANARY_7f3a__",
+                         "code": "__OSD_CANARY_7f3a__",
+                         "filename": "__OSD_CANARY_7f3a__",
                          "cmd": "__OSD_CANARY_7f3a__"}
                 _form.update(PARAMS or {})
                 _REQS.append({"route": _path, "method": _m, "kind": "form",
@@ -209,7 +216,18 @@ for _rule in _rules:
                 _client.post(_path, data=_form)
             else:
                 _qs = {"id": "1", "name": "x", "cmd": "__OSD_CANARY_7f3a__",
-                       "url": "http://127.0.0.1:1/"}
+                       "url": "http://127.0.0.1:1/",
+                       "search": "__OSD_CANARY_7f3a__",
+                       "username": "__OSD_CANARY_7f3a__",
+                       "password": "__OSD_CANARY_7f3a__",
+                       "q": "__OSD_CANARY_7f3a__",
+                       "query": "__OSD_CANARY_7f3a__",
+                       "input": "__OSD_CANARY_7f3a__",
+                       "file": "__OSD_CANARY_7f3a__",
+                       "filename": "__OSD_CANARY_7f3a__",
+                       "path": "__OSD_CANARY_7f3a__",
+                       "template": "__OSD_CANARY_7f3a__",
+                       "code": "__OSD_CANARY_7f3a__"}
                 _qs.update(PARAMS or {})
                 _REQS.append({"route": _path, "method": _m, "kind": "query",
                               "params": {str(_k): str(_v) for _k, _v in _qs.items()}})
@@ -461,6 +479,25 @@ _CAN = "__OSD_CANARY_7f3a__"
 _PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg==")
 
 ROUTES = @@ROUTES@@
+if not ROUTES:
+    try:
+        from django.urls import URLPattern, URLResolver, get_resolver
+        import re as _re0
+        _found = []
+        def _walk_scan(patterns, prefix=""):
+            for _p in patterns:
+                if isinstance(_p, URLResolver):
+                    _walk_scan(getattr(_p, "url_patterns", []), prefix + str(_p.pattern))
+                elif isinstance(_p, URLPattern):
+                    _full = _re0.sub(r"<[^>]+>", "x", prefix + str(_p.pattern))
+                    if not _full.startswith("/"):
+                        _full = "/" + _full
+                    if _full not in _found:
+                        _found.append(_full)
+        _walk_scan(get_resolver().url_patterns)
+        ROUTES = _found or ["/"]
+    except Exception:
+        ROUTES = ["/"]
 EXTRA = @@EXTRA@@
 PARAMS = @@PARAMS@@
 REPLAY = @@REPLAY@@
@@ -494,7 +531,9 @@ for _path in _iter_routes:
     _data = {"name": _CAN, "pass": "x", "function": _CAN, "val": _CAN,
              "domain": _CAN, "os": "unix", "cmd": _CAN, "code": _CAN,
              "url": "http://127.0.0.1:1/" + _CAN, "xml": "<a>" + _CAN + "</a>",
-             "template": _CAN, "q": _CAN}
+             "template": _CAN, "q": _CAN, "username": _CAN, "password": _CAN,
+             "search": _CAN, "query": _CAN, "input": _CAN, "filename": _CAN,
+             "path": _CAN, "address": _CAN, "email": _CAN, "contact": _CAN}
     for _k in EXTRA:
         if _k not in _data:
             _data[_k] = _CAN
@@ -839,7 +878,11 @@ PARAMS = @@PARAMS@@
 REPLAY = @@REPLAY@@
 _REQS = []
 _bag = {"q": _CAN, "name": _CAN, "cmd": _CAN, "url": _CAN, "id": "1",
-        "val": _CAN, "msg": _CAN, "text": _CAN}
+        "val": _CAN, "msg": _CAN, "text": _CAN,
+        "username": _CAN, "password": _CAN, "search": _CAN, "query": _CAN,
+        "input": _CAN, "file": _CAN, "filename": _CAN, "path": _CAN,
+        "template": _CAN, "code": _CAN, "address": _CAN, "email": _CAN,
+        "contact": _CAN}
 _bag.update(PARAMS or {})
 out = {"track_a": 0, "track_b": 0, "policy": 0, "policy_samples": [],
        "routes_tried": 0, "auth_bypass": []}
@@ -1260,7 +1303,8 @@ class EntryDriver:
                                 entry: dict[str, Any],
                                 extra_keys: Optional[list[str]] = None,
                                 params: Optional[dict[str, str]] = None,
-                                replay: Optional[dict[str, Any]] = None) -> str:
+                                replay: Optional[dict[str, Any]] = None,
+                                routes_override: Optional[list[str]] = None) -> str:
         """为 Django 候选生成"真 HTTP"探针脚本源码。
 
         探针内：依赖桩(缺包才注入) -> django.setup + 免 CSRF -> 三层补丁 -> migrate
@@ -1281,10 +1325,13 @@ class EntryDriver:
         root_abs = Path(entry["root"])
         cont_root: str = container_root_for(root_abs, workspace_root)
         func: Optional[str] = _view_func_for_finding(finding)
-        routes: list[str] = _routes_for_func(root_abs, func) if func else []
-        if not routes and finding.file_path:
-            # 兜底：至少探测 '/'（可能有跨文件的 include 注册）
-            routes = ["/"]
+        if routes_override is not None:
+            routes: list[str] = list(routes_override)
+        else:
+            routes = _routes_for_func(root_abs, func) if func else []
+            if not routes and finding.file_path:
+                # 兜底：至少探测 '/'（可能有跨文件的 include 注册）
+                routes = ["/"]
         extra: list[str] = list(extra_keys or [])
         if func and finding.file_path:
             # AST 读点键并入载荷（去重、去通配包已含项由模板处理）
