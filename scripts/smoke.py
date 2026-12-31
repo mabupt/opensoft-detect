@@ -293,6 +293,32 @@ def check_key_functions() -> list[str]:
     expect((not b.exceeded()) and est_tokens("a" * 20) == 10, "token 估算异常")
     b.charge_prompt("x" * 100)
     expect(b.exceeded(), "token 预算未触发")
+    # 预算口径：triage 消耗不占可选阶段（agent/反馈）预算
+    b2 = TokenBudget(limit=10)
+    b2.charge_prompt("x" * 100)
+    b2.mark_optional_start()
+    expect(not b2.exceeded() and b2.optional_used() == 0, "可选阶段预算口径异常")
+    b2.charge_prompt("y" * 100)
+    expect(b2.exceeded(), "可选阶段预算未触发")
+
+    # 13.5) Flask Blueprint 入口识别（路由文件本身无 Flask 实例，应定位到上级 app.py）
+    from modules.dynamic_verification.entry_driver import EntryDriver
+    with tempfile.TemporaryDirectory() as td:
+        bp_root = Path(td) / "bp"
+        (bp_root / "routes").mkdir(parents=True)
+        (bp_root / "app.py").write_text("from flask import Flask\napp = Flask(__name__)\n",
+                                        encoding="utf-8")
+        route_file = bp_root / "routes" / "x.py"
+        route_file.write_text("from flask import Blueprint\nbp = Blueprint('x', __name__)\n",
+                              encoding="utf-8")
+        f_bp = Finding(id="bp-1", tool=ToolName.CODEQL,
+                       rule_id="r", message="m", file_path=str(route_file),
+                       severity=Severity.MEDIUM,
+                       location=Location(file_path=str(route_file), start_line=2, end_line=2))
+        ent = EntryDriver().detect(f_bp)
+        expect(ent.get("kind") == "flask"
+               and str(ent.get("app_file", "")).endswith("app.py"),
+               "Flask Blueprint 入口识别异常")
 
     # 14) P4：动态反馈成功参数写入 memory（dynamic hints）
     with tempfile.TemporaryDirectory() as td:

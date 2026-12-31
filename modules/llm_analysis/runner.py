@@ -204,6 +204,12 @@ def run(enriched_path: Path, config: Config) -> Path:
                 list(ex.map(_judge_one, llm_queue))
 
     # ---- 3) Investigator Agent（按需探索）+ 独立复核（verifier）----
+    # 预算口径：triage 消耗不占可选阶段（agent/verifier/动态反馈）预算
+    try:
+        from modules.llm_analysis.budget import get_budget
+        get_budget().mark_optional_start()
+    except Exception:  # noqa: BLE001
+        pass
     agent_stats: dict[str, Any] = {"enabled": False, "targets": 0, "investigated": 0,
                                    "verifier_calls": 0, "debate_calls": 0, "memory_hits": 0,
                                    "steps": 0, "tool_calls": 0}

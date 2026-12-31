@@ -35,7 +35,7 @@ logger = logging.getLogger("opensoft_detect.dynamic_verification.entry_driver")
 _FLASK_MARKER = re.compile(r"Flask\(\s*")
 
 #: 探针脚本模板（@@FILE@@ 会被替换为应用文件绝对路径；避免 f-string 大括号地狱）
-_FLASK_PROBE_TEMPLATE = r'''import sys, base64, json, importlib.util
+_FLASK_PROBE_TEMPLATE = r'''import sys, os, base64, json, importlib.util
 
 # ---- 0) 路径 + 先装三层补丁（早于 import 目标代码）----
 WORKSPACE = "/workspace"
@@ -93,6 +93,12 @@ except Exception:
 
 # ---- 2) import 目标应用模块 ----
 _mod_path = @@FILE@@
+# 以应用目录为 cwd 与 sys.path 起点（Blueprint 应用常见 `from app import app` / 相对文件）
+_app_dir = os.path.dirname(_mod_path)
+if _app_dir and os.path.isdir(_app_dir):
+    os.chdir(_app_dir)
+    if _app_dir not in sys.path:
+        sys.path.insert(0, _app_dir)
 _spec = importlib.util.spec_from_file_location("_probe_app", _mod_path)
 _mod = importlib.util.module_from_spec(_spec)
 sys.modules["_probe_app"] = _mod          # 注册进 sys.modules，pickle 才能按名 import 到类
@@ -926,6 +932,28 @@ def _settings_module(project_root: Path) -> Optional[str]:
     return ".".join(rel.parts)
 
 
+def _find_flask_app_file(file_path: Path) -> Optional[Path]:
+    """Blueprint 风格 Flask 工程：向上查找定义 ``Flask(...)`` 实例的文件。
+
+    :param file_path: 路由/蓝图所在文件。
+    :return: 含 Flask 实例的文件路径或 None。
+    """
+    cur = file_path.parent
+    for _ in range(5):
+        for p in sorted(cur.glob("*.py")):
+            if p.resolve() == file_path.resolve():
+                continue
+            try:
+                if _FLASK_MARKER.search(p.read_text(encoding="utf-8", errors="ignore")):
+                    return p
+            except OSError:
+                continue
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
 class EntryDriver:
     """判断候选应用类型并构造探针脚本。"""
 
@@ -946,6 +974,14 @@ class EntryDriver:
         # Flask 优先
         if "from flask import" in text and _FLASK_MARKER.search(text):
             return {"kind": "flask", "file_path": str(file_path.resolve())}
+        # Flask 路由子模块（Blueprint 或 `from app import app` + @app.route），
+        # 应用实例在上级文件，向上定位真正的 Flask 入口
+        if "flask" in text.lower() and ("Blueprint(" in text or ".route(" in text):
+            app_file = _find_flask_app_file(file_path)
+            if app_file is not None:
+                return {"kind": "flask", "file_path": str(file_path.resolve()),
+                        "app_file": str(app_file.resolve()),
+                        "root": str(app_file.parent.resolve())}
 
         # FastAPI / Starlette（装饰器 + APIRouter 风格）
         if "fastapi" in text or "APIRouter(" in text:
@@ -966,16 +1002,19 @@ class EntryDriver:
                           "（可能依赖过重或入口不在本项目内）"}
 
     def build_probe_script(self, finding: Finding, workspace_root: Path,
-                           target_root: Optional[Path] = None) -> str:
+                           target_root: Optional[Path] = None,
+                           app_file: Optional[str] = None) -> str:
         """为 Flask 候选生成探针脚本源码。
 
         :param finding: Flask 候选 Finding。
         :param workspace_root: 仓库根（挂载为容器 /workspace）；据此把宿主绝对路径
             换算为容器内路径。
+        :param target_root: 被测工程根（仓库外目标时用于路径换算）。
+        :param app_file: Blueprint 应用的实际入口文件（省略时用 finding 所在文件）。
         :return: 脚本源码。
         """
-        container_path: str = self._to_container(Path(finding.file_path), workspace_root,
-                                                 target_root)
+        container_path: str = self._to_container(
+            Path(app_file or finding.file_path), workspace_root, target_root)
         return _FLASK_PROBE_TEMPLATE.replace("@@FILE@@", json.dumps(container_path))
 
     def build_django_probe(self, finding: Finding, workspace_root: Path,

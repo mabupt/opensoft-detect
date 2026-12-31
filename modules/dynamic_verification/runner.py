@@ -433,7 +433,7 @@ def _handle_one(finding: Finding,
         timeout = 300
     elif kind == "flask":
         script = driver.build_probe_script(finding, config.paths.workspace_root,
-                                           config.target)
+                                           config.target, app_file=entry.get("app_file"))
         pip: list[str] = ["flask"]
         timeout: int = 120
     elif http_mode:
