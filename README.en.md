@@ -16,8 +16,10 @@ slicing / routing / CWE enrichment → LLM triage (with a knowledge-base feedbac
 JSON/HTML reports (four confidence tiers, CWE→ATT&CK mapping, fix diffs).
 
 > Measured on an intentionally vulnerable Django lab (pygoat, generic code with no per-project
-> special-casing): 479 static findings · LLM triage TP 434 / FP 45 ·
-> **28 dynamically confirmed** (including 3 independently discovered by DAST) / 22 retry_poc.
+> special-casing): 479 static findings · LLM triage TP 435 / FP 11 (2.5% FP) ·
+> **21 dynamically confirmed** (including 3 independently discovered by DAST) / 8 retry_poc /
+> 24 not_reproduced. Dynamic conclusions require evidence attributed to the specific finding and
+> ship with a single-request PoC that can be replayed independently.
 
 ## Architecture (6 modules)
 
@@ -25,15 +27,18 @@ JSON/HTML reports (four confidence tiers, CWE→ATT&CK mapping, fix diffs).
 main.py  ── orchestration (CLI parsing + pipeline scheduling)
 │
 ├─ modules/preprocess           M0  file traversal & filtering → file_manifest.json
-├─ modules/static_analysis      M1  Semgrep / CodeQL / pip-audit → findings.json
+├─ modules/static_analysis      M1  Semgrep / Bandit / CodeQL / pip-audit → findings.json
 ├─ modules/context_enrichment   M2  AST route & parameter extraction + code slicing + Qdrant → enriched_findings.json
 ├─ modules/llm_analysis         M3  LLM false-positive triage + vuln-feature feedback loop → verified_findings.json
-├─ modules/dynamic_verification M4  import-hook patching + dual-track detection + Docker sandbox → dynamic_findings.json
+├─ modules/dynamic_verification M4  import-hook patching + dual-track detection + evidence attribution + PoCs + Docker sandbox → dynamic_findings.json
 └─ modules/reporting            M5  JSON/HTML reports (CWE-ATT&CK, confidence tiers, fix diffs, per-engine FP rate)
 ```
 
 All artifacts land in `output/`: `file_manifest.json` → `findings.json` → `enriched_findings.json`
 → `verified_findings.json` → `dynamic_findings.json` → `final_report.json` / `final_report.html`.
+The dynamic stage also writes `output/pocs/` (single-request PoCs and an index) and
+`output/dynamic_context.json` (runtime routes, skip reasons, LLM-vs-dynamic conflicts and
+per-finding dynamic evidence, also embedded in the final report).
 
 ## Requirements
 
@@ -65,9 +70,13 @@ python main.py --target <project-path>
 # With dynamic verification (probes run against a COPY of the target — your sources stay untouched)
 python main.py --target <project-path> --attempt-dynamic
 
+# Independently replay one PoC (no static/LLM rerun; re-issues the request and checks dynamic evidence)
+python scripts/verify_poc.py output/pocs/<hash>.json
+
 # Evaluation (optional): SecurityEval / RealVuln scoring
 python scripts/eval_securityeval.py --findings output/findings.json --root <SecurityEval dir>
 python scripts/eval_realvuln.py --gt <ground-truth.json> --root <project-path> --findings output/findings.json
+python scripts/eval_realvuln_batch.py   # multi-project static / verified / dynamic comparison
 
 # Other useful flags
 --fix-suggest              generate fix diffs for dynamically confirmed findings (LLM, fact-checked)

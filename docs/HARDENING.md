@@ -94,6 +94,21 @@
   —— Semgrep / CodeQL / pip-audit 走 PATH 照常工作，Qdrant 与 fastembed 缺失跳过向量检索，
   无 LLM Key 走 `static_only`，无 docker 模块动态降级，无 jinja2 仅输出 JSON 报告。
 
+### 2.0 动态验证加固要点
+
+| 问题 | 修复 |
+|---|---|
+| 只读 `/workspace` 挂载导致 Django 视图写日志失败，页面全 500、track_b 归零 | 探针 `os.chdir(_ROOT)` 切到可写副本根（Django / DjangoHTTP / DAST 模板） |
+| 跨线程/全局 track_b 误归属到同文件其他 Finding | `evidence.py` 按文件 + 行号 ±10 + sink 类别归因；跨线程 sink 家族回退并用 AST 路由限定 |
+| Flask 服务端自写 cookie 被误判为污点 | 仅携带 canary 的请求值打 `TaintedString` 标记 |
+| 探针请求量随路由数无限增长 | `OPENSOFT_DYNAMIC_MAX_ROUTES`（默认 80）限制路由/请求数 |
+| 旧锁依赖在 Python 3.11 导入失败，仍触发反馈重试浪费预算 | 归类 `env_incompatible`，不进入反馈重试 |
+| 缺包桩破坏 SQLAlchemy 等真实模块 | 白名单属性回退 + `fromlist` 预检 + 不在真实顶级模块下伪造子模块；`stubbed` 记录并降置信 |
+| 未激活 venv 时找不到 semgrep/bandit/pip-audit/codeql | `resolve_tool_bin`：显式路径 → PATH → 当前解释器 Scripts → `VIRTUAL_ENV` → 项目 `rag_env/.venv/venv` |
+
+**独立复验**：`output/pocs/` 每条结论带精确单请求；`scripts/verify_poc.py` 只重放该请求并要求
+`routes_tried == 1` 且归因证据成立，不依赖 LLM 结论。
+
 ## 七、密钥与产物卫生
 
 - **配置快照脱敏**：`ConfigLoader.dump()` 内置 `_redact()`，`api_key` / `token` / `secret` / `password`

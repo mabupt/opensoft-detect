@@ -13,8 +13,9 @@
 LLM 误报研判（含知识库闭环）→ **容器内动态实证**（双轨污点检测 + 路线级 DAST）→
 JSON/HTML 报告（四级置信度、CWE-ATT&CK 关联、修复 Diff）。
 
-> 实测（人工靶场 pygoat，通用代码无特判）：静态 479 条 · LLM 研判 TP 434 / FP 45 ·
-> **动态 confirmed 28**（含 3 条 DAST 独立发现）/ retry_poc 22。
+> 实测（人工靶场 pygoat，通用代码无特判）：静态 479 条 · LLM 研判 TP 435 / FP 11（误报率 2.5%）·
+> **动态 confirmed 21**（含 3 条 DAST 独立发现）/ retry_poc 8 / not_reproduced 24。
+> 动态结论只认可归因到具体 Finding 的污点/策略证据，并输出可独立复验的单请求 PoC。
 
 ## 系统架构（6 大模块）
 
@@ -25,12 +26,14 @@ main.py  ── 主控流程（CLI 解析 + 流水线调度）
 ├─ modules/static_analysis     模块1  Semgrep / Bandit / CodeQL / pip-audit → findings.json
 ├─ modules/context_enrichment  模块2  AST 路由/参数提取 + 代码切片 + Qdrant 检索 → enriched_findings.json
 ├─ modules/llm_analysis        模块3  大模型误报研判 + 漏洞特征闭环(存取 Qdrant) → verified_findings.json
-├─ modules/dynamic_verification 模块4  Import Hook 三层补丁 + 双轨检测 + Docker 沙箱 → dynamic_findings.json
+├─ modules/dynamic_verification 模块4  Import Hook 三层补丁 + 双轨检测 + 证据归因 + PoC + Docker 沙箱 → dynamic_findings.json
 └─ modules/reporting           模块5  JSON/HTML 报告（CWE-ATT&CK、置信度分级、修复 Diff、分引擎误报率）
 ```
 
 产物统一写入 `output/`：`file_manifest.json` → `findings.json` → `enriched_findings.json`
 → `verified_findings.json` → `dynamic_findings.json` → `final_report.json` / `final_report.html`。
+动态阶段另产出 `output/pocs/`（每条结论的单请求 PoC 与索引）和 `output/dynamic_context.json`
+（运行期路由、未测原因、LLM-动态冲突与逐条 Finding 的动态证据摘要，同时写入最终报告）。
 
 ## 环境
 
@@ -94,9 +97,13 @@ python main.py --target <项目路径>
 # 含动态验证（容器探针；被测工程以副本挂载，不会改动宿主源码）
 python main.py --target <项目路径> --attempt-dynamic
 
+# 独立复验单条 PoC（不重跑静态/LLM，只重放该请求并核对动态证据）
+python scripts/verify_poc.py output/pocs/<hash>.json
+
 # 评测（可选）：SecurityEval / RealVuln 口径
 python scripts/eval_securityeval.py --findings output/findings.json --root <SecurityEval 目录>
 python scripts/eval_realvuln.py --gt <ground-truth.json> --root <项目路径> --findings output/findings.json
+python scripts/eval_realvuln_batch.py   # RealVuln 多项目 static / verified / dynamic 对比
 
 # 其它常用开关
 --fix-suggest              为动态确认的漏洞生成修复 Diff（LLM，带事实校验）

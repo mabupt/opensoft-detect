@@ -2,6 +2,63 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [Unreleased] - 2.0
+
+以**动态验证与 PoC 实证**为重点，补齐证据归因、独立发现、可复验 PoC 与动态上下文，并借鉴
+官方/成熟开源规则（Bandit、CodeQL `security-extended`）。
+
+### 新增
+
+- **多引擎静态分析**：接入 Bandit（B101/B105–B107/B110/B403/B404/B413/B603/B607 等审计提示
+  归入 weakness，不计漏洞误报率）；CodeQL 建库三级回退（config → 全量 → 仅 `.py` 暂存）。
+- **LLM 研判强化**：角色路由（triage/investigator/verifier/poc_writer/fixer）、多网关模型池
+  （轮转/冷却/缓存）、Agent 工具循环与分角色记忆、`TokenBudget`、FP 自检清单、debate、
+  triage/tool/function 记忆。
+- **动态证据归因（P0）**：sink 包装器采集被测工程调用帧 `(file, line, stack)` 与 route/method；
+  `evidence.py` 按文件 + 行号 ±10 + sink 类别把 track_b / policy 证据归属到具体 Finding，
+  仅归属证据算 confirmed（防 LLM 乱编与跨类误判）；Flask 仅对携带 canary 的请求值打标。
+- **动态独立发现（P1）**：强证据（`track_b > 0` + 已知 sink 家族 + route）且不与已有 Finding
+  重合时生成 `DYNAMIC_CONFIRMED`；无候选时运行应用级路由扫描（Flask/FastAPI/Django）。
+- **单请求 PoC 与独立复验**：`output/pocs/<sha1>.json` + `index.json` 记录精确 request、
+  route/method、参数、证据、attempts 与 stubbed；`scripts/verify_poc.py` 在沙箱副本重放单请求
+  并校验 `routes_tried == 1` 与归因证据。
+- **反馈闭环与参数规划**：占位符 `__CAN__` 约束、攻击载荷模板、`_sanitize_llm_params` 参数清洗；
+  `env_incompatible`（依赖/环境不兼容）不再触发反馈重试。
+- **动态上下文**：`output/dynamic_context.json`（运行期路由、skip_reasons、LLM-动态冲突、
+  逐 Finding 摘要）写入最终报告，HTML 报告展示动态状态 / route / track_b / PoC / 证据 / stubbed。
+- **新增 sink 覆盖**：`yaml.load/unsafe_load`、`aiohttp`、DB-API `_DbapiProxy`
+  （sqlite3 / psycopg2 / pymysql / MySQLdb / mysql.connector）。
+- **工具发现**：`resolve_tool_bin` 在未激活 venv 时依次查找显式路径 → PATH → 当前解释器
+  Scripts → `VIRTUAL_ENV` → 项目 `rag_env/.venv/venv`。
+- **评测脚本**：`scripts/eval_realvuln.py`、`scripts/eval_realvuln_batch.py`、
+  `scripts/eval_securityeval.py`。
+- **项目规则**：`CLAUDE.md` 写明“借鉴官方/成熟项目、不重复造轮子；框架检测优先引擎内置规则”。
+
+### 变更
+
+- 探针增加路由/请求上限 `OPENSOFT_DYNAMIC_MAX_ROUTES`（默认 80），避免大型工程无限扫描。
+- 缺包桩增强（`_Any` 比较/数值 dunder、白名单属性回退、不伪造真实顶级模块子模块），并记录
+  `stubbed` 列表对置信度降级。
+- `.env.example` 同步角色/模型池/Agent/预算/反馈/路由上限等新变量。
+- 项目瘦身：删除未使用的实验脚本、`poc.py`、`rules/semgrep_generated/` 与阶段性文档。
+
+### 修复
+
+- **Django 探针只读工作目录**：`/workspace` 只读导致 `views.py` 写 `app.log` 报
+  `Read-only file system`，所有具体页面 500（confirmed 28 → 1）；探针 `os.chdir(_ROOT)` 到可写副本根后恢复。
+- **探针写坏被测源码**：沙箱始终使用被测工程副本挂载（仓库内 `/workspace`、仓库外 `/target`）。
+- Flask 探针二次导入、`flask_login` 登录守卫绕过与 cookie 误判（仅 canary 值打污点标记）。
+- `evidence.py` 避免顶层 `import models` 遮蔽被测应用同名模块。
+- `report.py` 统一使用 `enrichment.attack_matrix`。
+
+### 已知限制
+
+- DAST Finding 的 PoC 复验暂返回 `skipped`（`verify_poc.py` 尚未覆盖 DAST）。
+- 跨线程（如 `aiosqlite`）证据文件位于 site-packages 时会被跳过，暂不能独立发现该类 SQLi。
+- 旧锁依赖工程（如 Flask 0.12/SQLAlchemy 1.1 在 Python 3.11）导入失败标为 `env_incompatible`，
+  未做干净基础镜像重试。
+- 动态独立发现受单探针强证据约束，`retry_poc` 仍需人工复核。
+
 ## [0.1.0] - 2026-09-13
 
 首个公开版本：完整 0→5 检测流水线。
