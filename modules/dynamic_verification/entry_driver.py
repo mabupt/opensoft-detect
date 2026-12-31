@@ -154,9 +154,25 @@ if _app is None or not hasattr(_app, "test_client"):
 
 _client = _app.test_client()
 PARAMS = @@PARAMS@@
+COOKIES = @@COOKIES@@
 MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 _REQS = []
+_COOKIES = {str(k): str(v) for k, v in (COOKIES or {}).items()}
+_cookie_hdr = "; ".join(f"{k}={v}" for k, v in _COOKIES.items())
+_hdrs = {"Cookie": _cookie_hdr} if _cookie_hdr else {}
+def _set_cookies(_cks):
+    for _ck, _cv in (_cks or {}).items():
+        try:
+            _client.set_cookie(_ck, _cv)
+        except TypeError:
+            try:
+                _client.set_cookie("localhost", _ck, _cv)
+            except Exception:
+                pass
+        except Exception:
+            pass
+_set_cookies(_COOKIES)
 # 预构造载荷：若模块定义 User 之类，则给反序列化端点一个合法 pickle 载荷
 _payload = None
 try:
@@ -173,17 +189,23 @@ if REPLAY:
     _p = str(_r.get("route") or "/")
     _m = str(_r.get("method") or "GET").upper()
     _params = dict(_r.get("params") or {})
+    _rcookies = {str(k): str(v) for k, v in (_r.get("cookies") or {}).items()}
+    _set_cookies(_rcookies)
+    _rh = {"Cookie": "; ".join(f"{k}={v}" for k, v in _rcookies.items())} if _rcookies else {}
     ta.current_route = {"route": _p, "method": _m}
     tb.current_route = ta.current_route
     pc.current_route = ta.current_route
     try:
         if _m == "POST":
-            _client.post(_p, data=_params)
+            _client.post(_p, data=_params, headers=_rh)
         else:
-            _client.get(_p, query_string=_params)
+            _client.get(_p, query_string=_params, headers=_rh)
         out["routes_tried"] = 1
-        _REQS.append({"route": _p, "method": _m,
-                      "kind": "form" if _m == "POST" else "query", "params": _params})
+        _rq = {"route": _p, "method": _m,
+               "kind": "form" if _m == "POST" else "query", "params": _params}
+        if _rcookies:
+            _rq["cookies"] = _rcookies
+        _REQS.append(_rq)
     except Exception:
         pass
 else:
@@ -215,9 +237,12 @@ for _rule in _rules:
                          "filename": "__OSD_CANARY_7f3a__",
                          "cmd": "__OSD_CANARY_7f3a__"}
                 _form.update(PARAMS or {})
-                _REQS.append({"route": _path, "method": _m, "kind": "form",
-                              "params": {str(_k): str(_v) for _k, _v in _form.items()}})
-                _client.post(_path, data=_form)
+                _rq = {"route": _path, "method": _m, "kind": "form",
+                       "params": {str(_k): str(_v) for _k, _v in _form.items()}}
+                if _COOKIES:
+                    _rq["cookies"] = dict(_COOKIES)
+                _REQS.append(_rq)
+                _client.post(_path, data=_form, headers=_hdrs)
             else:
                 _qs = {"id": "1", "name": "x", "cmd": "__OSD_CANARY_7f3a__",
                        "url": "http://127.0.0.1:1/",
@@ -233,9 +258,12 @@ for _rule in _rules:
                        "template": "__OSD_CANARY_7f3a__",
                        "code": "__OSD_CANARY_7f3a__"}
                 _qs.update(PARAMS or {})
-                _REQS.append({"route": _path, "method": _m, "kind": "query",
-                              "params": {str(_k): str(_v) for _k, _v in _qs.items()}})
-                _client.get(_path, query_string=_qs)
+                _rq = {"route": _path, "method": _m, "kind": "query",
+                       "params": {str(_k): str(_v) for _k, _v in _qs.items()}}
+                if _COOKIES:
+                    _rq["cookies"] = dict(_COOKIES)
+                _REQS.append(_rq)
+                _client.get(_path, query_string=_qs, headers=_hdrs)
             out["routes_tried"] += 1
         except Exception:
             pass
@@ -1366,6 +1394,42 @@ class EntryDriver:
         except ValueError:
             return 80
 
+    @staticmethod
+    def _deser_cookie_payloads(finding: Finding) -> dict[str, str]:
+        """为反序列化类 Finding 构造携带 canary 的 cookie 载荷（通用：按源码读取的 cookie 名）。
+
+        - 仅当 Finding 类别/规则/CWE 指向反序列化（CWE-502、pickle、yaml、deserialization）；
+        - 从 Finding 所在源码扫描 ``cookies.get('name')`` / ``cookies['name']`` 的读取键；
+        - pickle sink：cookie 值为 base64(pickle.dumps(canary))（若源码含 base64 解码）；
+          这样 base64 解码后的 pickle 字节中包含 canary 文本，sink 处可被 track_b 命中；
+        - yaml sink：cookie 值为 canary 文本（或 base64 包裹）。
+        """
+        import base64 as _b64
+        import pickle as _pickle
+        blob = (f"{finding.rule_id} {finding.category} {finding.message} "
+                f"{' '.join(finding.cwe_ids or [])}").lower()
+        if not any(h in blob for h in (
+                "deserial", "pickle", "yaml", "marshal", "unsafe-load",
+                "unsafe_load", "cwe-502")):
+            return {}
+        fp = Path(str(finding.file_path or ""))
+        try:
+            src = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return {}
+        names = set(re.findall(
+            r"cookies\s*(?:\.\s*get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", src))
+        if not names:
+            return {}
+        canary = "__OSD_CANARY_7f3a__"
+        is_yaml = "yaml" in blob or "yaml" in src.lower()
+        raw: bytes = canary.encode() if is_yaml else _pickle.dumps(canary)
+        if "b64decode" in src or "base64" in src:
+            val = _b64.b64encode(raw).decode("ascii")
+        else:
+            val = raw.decode("latin1")
+        return {name: val for name in sorted(names)}
+
     def build_probe_script(self, finding: Finding, workspace_root: Path,
                            target_root: Optional[Path] = None,
                            app_file: Optional[str] = None,
@@ -1384,9 +1448,11 @@ class EntryDriver:
         """
         container_path: str = self._to_container(
             Path(app_file or finding.file_path), workspace_root, target_root)
+        cookies = self._deser_cookie_payloads(finding)
         return (_FLASK_PROBE_TEMPLATE
                 .replace("@@FILE@@", json.dumps(container_path))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
+                .replace("@@COOKIES@@", json.dumps(cookies))
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 

@@ -504,6 +504,8 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                     "kind": str(req.get("kind") or ""),
                     "params": dict(req.get("params") or {}),
                 }
+                if isinstance(req.get("cookies"), dict) and req.get("cookies"):
+                    dyn["request"]["cookies"] = dict(req["cookies"])
             else:
                 dyn["request"] = {"route": route, "method": method,
                                   "kind": "", "params": dict(ev.get("_params") or {})}

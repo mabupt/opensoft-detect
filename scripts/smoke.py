@@ -498,6 +498,26 @@ def check_key_functions() -> list[str]:
                "库内强污点证据未归因到同路由 SQL 注入 Finding")
         expect(not dynamic_findings_from_evidence([_lib_ev], [_f_sql_route], _acfg),
                "库内证据应对同路由已有 SQL Finding 去重")
+    # 反序列化动态验证：从源码 cookie 读取键生成带 canary 的 pickle/yaml cookie 载荷
+    import base64 as _b64
+    with tempfile.TemporaryDirectory() as _td3:
+        _dapp = Path(_td3) / "app.py"
+        _dapp.write_text(
+            "from pickle import loads\nfrom base64 import b64decode\n"
+            "from flask import request\n"
+            "def before_request():\n"
+            "    v = request.cookies.get('preferences')\n"
+            "    return loads(b64decode(v))\n",
+            encoding="utf-8")
+        _df = Finding(id="deser-1", tool=ToolName.CODEQL,
+                      rule_id="py/unsafe-deserialization", category="deserialization",
+                      cwe_ids=["CWE-502"], message="pickle", file_path=str(_dapp),
+                      location=Location(file_path=str(_dapp), start_line=6, end_line=6),
+                      severity=Severity.HIGH)
+        _cookies = EntryDriver._deser_cookie_payloads(_df)
+        _raw = _b64.b64decode(_cookies.get("preferences", "")) if _cookies else b""
+        expect("preferences" in _cookies and b"__OSD_CANARY_7f3a__" in _raw,
+               "反序列化 cookie 载荷未携带 canary")
     from modules.dynamic_verification.import_hook import DEFAULT_ENABLED_SINKS
     expect("unsafe_load" in DEFAULT_ENABLED_SINKS,
            "yaml.unsafe_load 应默认启用动态打点")

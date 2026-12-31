@@ -20,6 +20,10 @@
 - **动态独立发现（P1）**：强证据（`track_b > 0` + 已知 sink 家族 + route）且不与已有 Finding
   重合时生成 `DYNAMIC_CONFIRMED`；无候选时运行应用级路由扫描（Flask/FastAPI/Django）。
   跨线程/库内 sink（如 `aiosqlite`）支持按路由映射到处理函数，并可单请求 PoC 复验。
+- **反序列化动态验证**：Flask 探针从源码 cookie 读取键（`cookies.get('name')` / `cookies['name']`）
+  构造携带 canary 的 pickle / YAML cookie 载荷（base64 按源码需要），PoC 记录 `request.cookies`
+  并支持单请求沙箱复验；extremely-vulnerable-flask-app 的 `pickle.loads(preferences cookie)`
+  动态 confirmed（track_b>0）且 verify_poc 通过。
 - **单请求 PoC 与独立复验**：`output/pocs/<sha1>.json` + `index.json` 记录精确 request、
   route/method、参数、证据、attempts 与 stubbed；`scripts/verify_poc.py` 在沙箱副本重放单请求
   并校验 `routes_tried == 1` 与归因证据；DAST PoC 同样支持单请求复验（缺鉴权 / 反射 XSS / 缺 CSRF）。
