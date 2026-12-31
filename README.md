@@ -13,9 +13,10 @@
 LLM 误报研判（含知识库闭环）→ **容器内动态实证**（双轨污点检测 + 路线级 DAST）→
 JSON/HTML 报告（四级置信度、CWE-ATT&CK 关联、修复 Diff）。
 
-> 实测（人工靶场 pygoat，通用代码无特判）：静态 479 条 · LLM 研判 TP 435 / FP 11（误报率 2.5%）·
-> **动态 confirmed 21**（含 3 条 DAST 独立发现）/ retry_poc 8 / not_reproduced 24。
-> 动态结论只认可归因到具体 Finding 的污点/策略证据，并输出可独立复验的单请求 PoC。
+> 实测（人工靶场 pygoat，通用代码无特判）：静态 479 条 · 最终报告 TP 437 / FP 11（误报率 2.5%）·
+> **动态 confirmed 18**（10 条静态 Finding 证据归因 + 5 条动态独立 SQLi + 3 条 DAST 独立发现）/
+> retry_poc 3 / not_reproduced 34。动态结论只认可归因到具体 Finding 的污点/策略证据，
+> 并输出可独立复验的单请求 PoC。
 
 ## 系统架构（6 大模块）
 

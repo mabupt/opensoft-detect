@@ -49,6 +49,11 @@
 - **探针写坏被测源码**：沙箱始终使用被测工程副本挂载（仓库内 `/workspace`、仓库外 `/target`）。
 - Flask 探针二次导入、`flask_login` 登录守卫绕过与 cookie 误判（仅 canary 值打污点标记）。
 - `evidence.py` 避免顶层 `import models` 遮蔽被测应用同名模块。
+- **证据归因收紧**：类别未知/不匹配不再放行；库目录（site-packages）内的 policy/调用帧不作为
+  目标工程证据；`sink_family_fallback` 要求 AST 路由限定；多 CWE 通用规则不再把每个 CWE 都
+  当作可匹配类别（修复 log-injection 被相邻 SQL execute 确认、B324 被 Flask 会话 sha1 确认等）。
+  补齐 `log_injection` / `insecure_random` 类别归一化。
+- **`yaml.unsafe_load` 动态打点默认启用**（此前在承载表但不在 `DEFAULT_ENABLED_SINKS`）。
 - `report.py` 统一使用 `enrichment.attack_matrix`。
 
 ### 已知限制

@@ -16,10 +16,11 @@ slicing / routing / CWE enrichment → LLM triage (with a knowledge-base feedbac
 JSON/HTML reports (four confidence tiers, CWE→ATT&CK mapping, fix diffs).
 
 > Measured on an intentionally vulnerable Django lab (pygoat, generic code with no per-project
-> special-casing): 479 static findings · LLM triage TP 435 / FP 11 (2.5% FP) ·
-> **21 dynamically confirmed** (including 3 independently discovered by DAST) / 8 retry_poc /
-> 24 not_reproduced. Dynamic conclusions require evidence attributed to the specific finding and
-> ship with a single-request PoC that can be replayed independently.
+> special-casing): 479 static findings · final report TP 437 / FP 11 (2.5% FP) ·
+> **18 dynamically confirmed** (10 evidence-attributed findings + 5 dynamically discovered SQLi +
+> 3 independently discovered by DAST) / 3 retry_poc / 34 not_reproduced. Dynamic conclusions
+> require evidence attributed to the specific finding and ship with a single-request PoC that
+> can be replayed independently.
 
 ## Architecture (6 modules)
 

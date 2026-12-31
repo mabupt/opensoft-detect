@@ -90,7 +90,7 @@ def _expected_routes_for_finding(finding: Finding) -> set[tuple[str, str]]:
 def _evidence_route_matches(ev: dict[str, Any],
                             expected: set[tuple[str, str]]) -> bool:
     if not expected:
-        return True
+        return False
     ev_route = _norm_route(str(ev.get("route") or ""))
     if not ev_route or ev_route == "/" and str(ev.get("route") or "") == "":
         return False
@@ -102,17 +102,19 @@ def _evidence_route_matches(ev: dict[str, Any],
 
 
 def _finding_categories(finding: Finding) -> set[str]:
-    """汇总 Finding 的漏洞类别（字段 + CWE 归一化 + 规则关键词）。"""
+    """汇总 Finding 的明确漏洞类别（字段 + 唯一 CWE 归一化 + 规则关键词）。
+
+    多 CWE 通用规则不再把每个 CWE 都加入类别集合，避免 code-injection 等 Finding
+    因附带 CWE-89 而被相邻 SQL sink 跨类别确认；类别不明确时宁可拒绝归因。
+    """
     cats: set[str] = set()
     if finding.category:
         cats.add(str(finding.category))
     try:
-        from modules.static_analysis.normalize import CWE_CATEGORY, canonical_cwe, normalize_category
-        cats.add(normalize_category(finding.rule_id, finding.cwe_ids))
-        for c in (finding.cwe_ids or []):
-            cat = CWE_CATEGORY.get(canonical_cwe(str(c)))
-            if cat:
-                cats.add(cat)
+        from modules.static_analysis.normalize import normalize_category
+        nc = normalize_category(finding.rule_id, finding.cwe_ids)
+        if nc:
+            cats.add(nc)
     except Exception:  # noqa: BLE001
         pass
     cats.discard("")
@@ -125,6 +127,10 @@ def _finding_categories(finding: Finding) -> set[str]:
         cats.add("ssti")
     if "eval" in blob or "code-injection" in blob or "exec" in blob:
         cats.add("code_injection")
+    if "log-injection" in blob or "log injection" in blob or "log_injection" in blob:
+        cats.add("log_injection")
+    if "insecure-random" in blob or "insecure_random" in blob or "weak random" in blob:
+        cats.add("insecure_random")
     return cats
 
 
@@ -211,15 +217,35 @@ def _same_file(container_file: str, host_file: str) -> bool:
 
 
 def _sink_compatible(ev: dict[str, Any], cats: set[str]) -> bool:
-    """evidence 的 sink 家族与 Finding 类别是否兼容（类别未知时放行由行号决定）。"""
+    """evidence 的 sink 家族与 Finding 类别是否明确兼容（类别未知时拒绝归因）。"""
     sc = _SINK_FAMILY.get(str(ev.get("sink") or ""))
     if not sc or not cats:
-        return True
+        return False
     if sc in cats:
         return True
     if sc == "weak_hash" and "weak_crypto" in cats:
         return True
     return False
+
+
+def _is_library_path(path: Any) -> bool:
+    """判断路径是否位于解释器/第三方库目录（库内调用不应作为目标工程漏洞证据）。"""
+    p = _norm(path)
+    return any(marker in p for marker in (
+        "/site-packages/", "/dist-packages/", "/usr/lib/python", "/usr/local/lib/python",
+        "/node_modules/",
+    ))
+
+
+def _evidence_is_library(ev: dict[str, Any]) -> bool:
+    """证据是否完全来自库目录（主调用点与全部调用帧都不在目标工程内）。"""
+    files: list[str] = []
+    if ev.get("file"):
+        files.append(str(ev.get("file")))
+    for fr in ev.get("frames") or []:
+        if isinstance(fr, (list, tuple)) and fr:
+            files.append(str(fr[0]))
+    return bool(files) and all(_is_library_path(f) for f in files)
 
 
 def evidence_matches_finding(ev: dict[str, Any], finding: Finding,
@@ -391,14 +417,14 @@ def attribute_finding(finding: Finding, result: dict[str, Any]) -> dict[str, Any
                 "attribution": "global_fallback"}
     cats = _finding_categories(finding)
     weakness = str(finding.metadata.get("finding_kind") or "") == "weakness"
-    matched = [e for e in ev_all if evidence_matches_finding(e, finding, cats=cats)]
+    target_ev = [e for e in ev_all if not _evidence_is_library(e)]
+    matched = [e for e in target_ev if evidence_matches_finding(e, finding, cats=cats)]
     attribution = "evidence"
     if not matched and not weakness:
         # 跨线程场景（如 aiosqlite/SQLAlchemy 在 worker 线程执行 sink，调用栈中无目标文件帧）：
-        # 允许按 sink 家族 ↔ Finding 类别归因；弱点/导入类提示不做跨类别归因；
-        # 若能从 AST 确定 Finding 所在函数的路由，则只接受该路由产生的证据（防行级错位）。
+        # 仅在类别明确兼容、证据不在库目录、且 AST 能限定到 Finding 所属路由时允许按 sink 家族归因。
         expected = _expected_routes_for_finding(finding)
-        fam = [e for e in ev_all
+        fam = [e for e in target_ev
                if (int(e.get("tainted") or 0) > 0 or int(e.get("policy") or 0) > 0)
                and _sink_compatible(e, cats)
                and _evidence_route_matches(e, expected)]

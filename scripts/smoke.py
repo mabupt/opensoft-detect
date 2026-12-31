@@ -164,6 +164,11 @@ def check_key_functions() -> list[str]:
     expect(normalize_category("python.taint.request-to-dangerous",
                               ["CWE-20", "CWE-78", "CWE-95", "CWE-502"]) == "",
            "归一化：多类别通用规则应返回空串")
+    expect(normalize_category("py/log-injection", ["CWE-117"]) == "log_injection",
+           "归一化：log-injection 应为 log_injection")
+    expect(normalize_category("llm.cwe-330.insecure-random",
+                              ["CWE-330", "CWE-338"]) == "insecure_random",
+           "归一化：insecure-random 应为 insecure_random")
 
     def _mk(tool: ToolName, rule: str, line: int, cwe: list[str]) -> Finding:
         loc = Location(file_path="x.py", start_line=line, end_line=line)
@@ -400,6 +405,62 @@ def check_key_functions() -> list[str]:
     f_weak_ev.metadata["finding_kind"] = "weakness"
     attr_bad = attribute_finding(f_weak_ev, {"evidence": ev, "track_a": 1, "track_b": 1, "policy": 0})
     expect(not attr_bad["matched"], "弱点类 Finding 不应被跨类别动态证据确认")
+    # 证据归因收紧：未知/不同类别不能用同文件相邻 sink 顺带确认
+    f_log = Finding(id="ev-3", tool=ToolName.CODEQL, rule_id="py/log-injection",
+                    message="log", cwe_ids=["CWE-117"], file_path="D:/ws/app.py",
+                    location=Location(file_path="D:/ws/app.py", start_line=11, end_line=11),
+                    severity=Severity.MEDIUM)
+    expect(not attribute_finding(f_log, {"evidence": ev})["matched"],
+           "log-injection 不应被同文件 SQL execute 证据确认")
+    f_rnd = Finding(id="ev-4", tool=ToolName.SEMGREP, rule_id="llm.cwe-330.insecure-random",
+                    message="random", cwe_ids=["CWE-330", "CWE-338"],
+                    file_path="D:/ws/app.py",
+                    location=Location(file_path="D:/ws/app.py", start_line=10, end_line=10),
+                    severity=Severity.MEDIUM)
+    expect(not attribute_finding(f_rnd, {"evidence": ev})["matched"],
+           "insecure-random 不应被同文件 SQL execute 证据确认")
+    f_multi = Finding(id="ev-6", tool=ToolName.CODEQL, rule_id="py/code-injection",
+                      message="eval", cwe_ids=["CWE-94", "CWE-89"],
+                      category="code_injection", file_path="D:/ws/app.py",
+                      location=Location(file_path="D:/ws/app.py", start_line=11, end_line=11),
+                      severity=Severity.HIGH)
+    expect(not attribute_finding(f_multi, {"evidence": ev})["matched"],
+           "多 CWE code-injection 不应被相邻 SQL execute 证据确认")
+    # 库内 weak_hash policy 不得经路由回退归因到目标工程；目标工程同类证据仍可确认
+    import tempfile
+    with tempfile.TemporaryDirectory() as _td:
+        _src = Path(_td) / "app.py"
+        _src.write_text(
+            "from flask import Flask\n"
+            "app = Flask(__name__)\n"
+            "@app.route('/reset-password', methods=['POST'])\n"
+            "def reset():\n"
+            "    import hashlib\n"
+            "    return hashlib.md5(b'x').hexdigest()\n",
+            encoding="utf-8")
+        f_hash = Finding(id="ev-5", tool=ToolName.BANDIT, rule_id="B324:hashlib",
+                         message="hashlib md5", cwe_ids=["CWE-327", "CWE-328"],
+                         category="weak_crypto", file_path=str(_src),
+                         location=Location(file_path=str(_src), start_line=6, end_line=6),
+                         severity=Severity.MEDIUM)
+        lib_ev = {"file": "/usr/local/lib/python3.11/site-packages/flask/sessions.py",
+                  "line": 281, "sink": "sha1", "hits": 8, "tainted": 0, "policy": 8,
+                  "policies": ["weak_hash"], "route": "/reset-password",
+                  "method": "POST",
+                  "frames": [[
+                      "/usr/local/lib/python3.11/site-packages/flask/sessions.py", 281]]}
+        expect(not attribute_finding(f_hash, {"evidence": [lib_ev]})["matched"],
+               "库内 weak_hash policy 不应归因到目标工程 Finding")
+        tgt_ev = {"file": "/workspace/app.py", "line": 6, "sink": "md5", "hits": 1,
+                  "tainted": 1, "policy": 1, "policies": ["weak_hash"],
+                  "route": "/reset-password", "method": "POST",
+                  "frames": [["/workspace/app.py", 6]]}
+        _a = attribute_finding(f_hash, {"evidence": [tgt_ev]})
+        expect(_a["matched"] and _a["policy"] == 1 and _a["attribution"] == "evidence",
+               "目标工程内 weak_hash 证据应可归因")
+    from modules.dynamic_verification.import_hook import DEFAULT_ENABLED_SINKS
+    expect("unsafe_load" in DEFAULT_ENABLED_SINKS,
+           "yaml.unsafe_load 应默认启用动态打点")
 
     # 15.9) 动态独立发现（P1）：强证据 + 未与已有 Finding 重合 → 新增 DYNAMIC Finding
     from types import SimpleNamespace

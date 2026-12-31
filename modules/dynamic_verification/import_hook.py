@@ -82,7 +82,8 @@ DEFAULT_ENABLED_SINKS: frozenset[str] = frozenset(
      # SSRF / XXE / SSTI
      "get", "post", "put", "delete", "patch", "head", "request", "urlopen",
      "fromstring", "parse", "XML", "iterparse", "parseString",
-     "Template", "from_string", "render_template_string"})
+     "Template", "from_string", "render_template_string",
+     "unsafe_load"})
 
 
 class _DbapiProxy:
