@@ -248,7 +248,7 @@ class ReportAssembler:
                 sources["needs_review"] += 1
 
         statistics["evidence_sources"] = sources
-        return {
+        result: dict[str, Any] = {
             "meta": self._build_meta(),
             "statistics": statistics,
             "cwe_attack_matrix": matrix,
@@ -256,6 +256,14 @@ class ReportAssembler:
             "dropped_records": left_dropped,
             "findings": out_findings,
         }
+        # 动态上下文（运行期路由/覆盖/冲突；模块4 产出，缺失则忽略）
+        try:
+            ctx_path = self.config.paths.output_dir / "dynamic_context.json"
+            if ctx_path.is_file():
+                result["dynamic_context"] = json.loads(ctx_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            pass
+        return result
 
     def _build_meta(self) -> dict[str, Any]:
         """构造报告 meta 段。"""

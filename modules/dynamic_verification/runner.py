@@ -227,6 +227,14 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
     driver = EntryDriver()
     scratch: Path = config.paths.output_dir / ".probe_tmp"
     scratch.mkdir(parents=True, exist_ok=True)
+    # 清空旧 PoC 产物，保证 output/pocs 与本次 dynamic_findings 一致
+    pocs_dir = config.paths.output_dir / "pocs"
+    if pocs_dir.is_dir():
+        for _old in pocs_dir.glob("*.json"):
+            try:
+                _old.unlink()
+            except OSError:
+                pass
 
     candidates: list[Finding] = select_candidates(findings)
     logger.info("候选 Finding：%d / %d", len(candidates), len(findings))
@@ -297,6 +305,7 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
             logger.warning("动态反馈闭环异常（忽略）：%s", exc)
 
     confirmed_ids: list[str] = []
+    pre_status: dict[str, str] = {f.id: f.status.value for f in candidates}
     for finding, dynamic in zip(candidates, results):
         finding.metadata["dynamic"] = dynamic
         if dynamic.get("verdict") == "confirmed":
@@ -344,6 +353,12 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
                 logger.info("DAST 缺鉴权扫描新增 %d 条 Finding。", len(dast))
         except Exception as exc:  # noqa: BLE001 - DAST 失败不影响主结果
             logger.warning("DAST 扫描失败（忽略）：%s", exc)
+
+    # P2：动态上下文（运行期路由/覆盖/冲突），供报告与后续研判复用
+    try:
+        _write_dynamic_context(candidates, results, raw_evidence, pre_status, findings, config)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("写入 dynamic_context.json 失败（忽略）：%s", exc)
 
     out_path: Path = config.paths.default_dynamic_path
     summary: dict[str, int] = {}
@@ -503,6 +518,8 @@ def _handle_one(finding: Finding,
            "policy_total": global_p, "attribution": attr.get("attribution", ""),
            "framework": kind, "route": hit_ev.get("route", ""),
            "method": hit_ev.get("method", ""),
+           "entry": {k: entry.get(k) for k in ("kind", "root", "app_file", "settings")
+                     if entry.get(k)},
            "params_used": {str(k): str(v) for k, v in (pre_params or {}).items()},
            "evidence": matched_ev[:10],
            "_all_evidence": result.get("evidence") if isinstance(result.get("evidence"), list) else None,
@@ -758,6 +775,14 @@ def _write_pocs(findings: list[Finding], results: list[dict[str, Any]],
         logger.warning("PoC 目录创建失败（忽略）：%s", exc)
         return
     index: dict[str, dict[str, Any]] = {}
+    idx_path = out_dir / "index.json"
+    if idx_path.is_file():
+        try:
+            old_idx = json.loads(idx_path.read_text(encoding="utf-8"))
+            if isinstance(old_idx.get("pocs"), dict):
+                index.update(old_idx["pocs"])
+        except Exception:  # noqa: BLE001
+            pass
     for finding, dyn in zip(findings, results):
         if dyn.get("verdict") != "confirmed":
             continue
@@ -777,7 +802,7 @@ def _write_pocs(findings: list[Finding], results: list[dict[str, Any]],
         index[finding.id] = {"file": rel, "rule_id": finding.rule_id,
                              "route": dyn.get("route", ""), "method": dyn.get("method", "")}
     try:
-        (out_dir / "index.json").write_text(json.dumps(
+        idx_path.write_text(json.dumps(
             {"schema_version": "1.0",
              "generated_at": datetime.now().isoformat(timespec="seconds"),
              "pocs": index}, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -785,6 +810,79 @@ def _write_pocs(findings: list[Finding], results: list[dict[str, Any]],
         pass
     if index:
         logger.info("PoC 已写出：%d 个 → %s", len(index), out_dir)
+
+
+def _write_dynamic_context(candidates: list[Finding], results: list[dict[str, Any]],
+                           raw_evidence: list[dict[str, Any]],
+                           pre_status: dict[str, str], findings: list[Finding],
+                           config: Config) -> None:
+    """写出 output/dynamic_context.json：运行期路由、覆盖统计、LLM/动态冲突。"""
+    from collections import Counter
+    routes: dict[tuple[str, str], dict[str, Any]] = {}
+    for ev in raw_evidence:
+        route = str(ev.get("route") or "")
+        if not route:
+            continue
+        key = (route, str(ev.get("method") or ""))
+        if key not in routes:
+            routes[key] = {"route": route, "method": key[1],
+                           "framework": str(ev.get("_framework") or ""),
+                           "sinks": []}
+    for ev in raw_evidence:
+        route = str(ev.get("route") or "")
+        if not route:
+            continue
+        ent = routes[(route, str(ev.get("method") or ""))]
+        sink = str(ev.get("sink") or "")
+        if sink and sink not in ent["sinks"]:
+            ent["sinks"].append(sink)
+
+    conflicts: list[dict[str, Any]] = []
+    finding_ctx: dict[str, dict[str, Any]] = {}
+    for f, dyn in zip(candidates, results):
+        if not isinstance(dyn, dict):
+            continue
+        v = str(dyn.get("verdict") or "")
+        finding_ctx[f.id] = {
+            "verdict": v, "framework": dyn.get("framework", ""),
+            "route": dyn.get("route", ""), "method": dyn.get("method", ""),
+            "track_a": dyn.get("track_a", 0), "track_b": dyn.get("track_b", 0),
+            "policy": dyn.get("policy", 0),
+            "attribution": dyn.get("attribution", ""),
+            "poc_file": dyn.get("poc_file", ""),
+            "skip_reason": dyn.get("skip_reason", ""),
+        }
+        llm = pre_status.get(f.id, "")
+        if v == "confirmed" and llm == "false_positive":
+            conflicts.append({"finding_id": f.id, "kind": "llm_fp_dynamic_confirmed",
+                              "llm": llm, "dynamic": v})
+        elif llm == "true_positive" and v in ("not_reproduced", "skipped"):
+            conflicts.append({"finding_id": f.id, "kind": "llm_tp_dynamic_not_reproduced",
+                              "llm": llm, "dynamic": v,
+                              "detail": str(dyn.get("skip_reason") or "")[:80]})
+    skip_reasons = Counter(str((d or {}).get("skip_reason") or "none")
+                           for d in results if isinstance(d, dict)
+                           and d.get("verdict") == "skipped")
+    summary = Counter(str(f.metadata.get("dynamic", {}).get("verdict", "not_tested"))
+                      for f in findings)
+    ctx = {
+        "version": "1.0",
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "target": str(config.target),
+        "candidates": len(candidates),
+        "verdict_summary": dict(summary),
+        "skip_reasons": dict(skip_reasons),
+        "routes": sorted(routes.values(), key=lambda r: (r["route"], r["method"])),
+        "conflicts": conflicts,
+        "findings": finding_ctx,
+    }
+    out = config.paths.output_dir / "dynamic_context.json"
+    try:
+        out.write_text(json.dumps(ctx, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.info("动态上下文已写入：%s（路由 %d 条，冲突 %d 条）",
+                    out, len(routes), len(conflicts))
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------

@@ -64,10 +64,24 @@ def main() -> int:
                 continue
             raw = json.loads(path.read_text(encoding="utf-8"))
             res = evaluate(gt, root, raw)
+            items = raw.get("findings", raw) if isinstance(raw, dict) else raw
+            if stage == "dynamic":
+                dyn_only = [f for f in items
+                            if str(f.get("rule_id", "")).startswith("dynamic/")]
+                res["dynamic_confirmed"] = sum(
+                    1 for f in items
+                    if (f.get("metadata") or {}).get("dynamic", {}).get("verdict") == "confirmed"
+                    or str(f.get("status")) == "dynamic_confirmed")
+                res["dynamic_only_total"] = len(dyn_only)
+                res["dynamic_only_tp"] = evaluate(gt, root, dyn_only)["tp"] if dyn_only else 0
             reports[repo][stage] = res
             print(f"{repo:<38} {stage:<9} {res['findings_total']:>4} {res['tp']:>3} "
                   f"{res['fn']:>3} {res['fp']:>3} {res['fp_trap']:>4} "
                   f"{res['precision']:>5.3f} {res['recall']:>5.3f} {res['f3_score']:>5.1f}")
+            if stage == "dynamic" and (res.get("dynamic_confirmed") or res.get("dynamic_only_total")):
+                print(f"{'':<38} {'  ↳dyn':<9} confirmed={res['dynamic_confirmed']} "
+                      f"dynamic_only={res['dynamic_only_total']} "
+                      f"(TP={res['dynamic_only_tp']})")
     if args.json:
         out = Path(args.json)
         out.parent.mkdir(parents=True, exist_ok=True)

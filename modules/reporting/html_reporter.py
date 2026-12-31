@@ -48,6 +48,7 @@ class HtmlReporter:
             groups=report.get("confidence_groups", {}),
             matrix=report.get("cwe_attack_matrix", {}),
             dropped=report.get("dropped_records", []),
+            dynamic_ctx=report.get("dynamic_context") or {},
             conf_badge=_CONF_BADGE,
             level_label=lambda k: {
                 "confirmed": "已确认", "high_suspicious": "高度可疑",
@@ -109,6 +110,23 @@ pre{background:#0d1117;color:#e6edf3;padding:10px;border-radius:6px;overflow:aut
 </div>
 <p class="small">统计口径：{{ stats.assumptions }}</p>
 
+{% if dynamic_ctx %}
+<h2>动态验证上下文</h2>
+<p class="small">
+  候选 {{ dynamic_ctx.candidates }} · 结果：{% for k, n in (dynamic_ctx.verdict_summary or {}).items() %}{{ k }}={{ n }} {% endfor %}
+  · 运行期路由 {{ dynamic_ctx.routes|length }} 条 · LLM/动态冲突 {{ dynamic_ctx.conflicts|length }} 条
+</p>
+{% if dynamic_ctx.routes %}
+<details><summary>运行期路由清单</summary><pre>{% for r in dynamic_ctx.routes %}{{ r.method }} {{ r.route }}  sinks={{ r.sinks|join(',') }}
+{% endfor %}</pre></details>
+{% endif %}
+{% if dynamic_ctx.conflicts %}
+<details><summary>LLM 与动态证据冲突</summary><ul>
+{% for c in dynamic_ctx.conflicts %}<li class="small">{{ c.kind }}: {{ c.finding_id }} (llm={{ c.llm }}, dynamic={{ c.dynamic }})</li>{% endfor %}
+</ul></details>
+{% endif %}
+{% endif %}
+
 <h2>CWE × ATT&CK 矩阵</h2>
 {% if matrix %}
 <table><tr><th>ATT&CK Technique</th><th>CWE</th><th>关联 Finding 数</th></tr>
@@ -138,6 +156,16 @@ pre{background:#0d1117;color:#e6edf3;padding:10px;border-radius:6px;overflow:aut
   <details><summary>污点路径</summary><pre>{{ f.taint_flow|map(attribute='description')|join('\\n') }}</pre></details>
   {% endif %}
   {% if f.llm_verdict_reason %}<p class="small">LLM 研判：{{ f.llm_verdict_reason }}</p>{% endif %}
+  {% if f.evidence and f.evidence.dynamic %}
+  <p class="small">动态验证：<b>{{ f.evidence.dynamic.verdict }}</b>
+    {% if f.evidence.dynamic.route %} · {{ f.evidence.dynamic.method }} {{ f.evidence.dynamic.route }}{% endif %}
+    · track_b={{ f.evidence.dynamic.track_b }} policy={{ f.evidence.dynamic.policy }}
+    {% if f.evidence.dynamic.poc_file %} · PoC: <code>{{ f.evidence.dynamic.poc_file }}</code>{% endif %}
+  </p>
+  {% if f.evidence.dynamic.evidence %}
+  <details><summary>动态证据（sink/caller）</summary><pre>{{ f.evidence.dynamic.evidence[:5]|tojson(indent=2) }}</pre></details>
+  {% endif %}
+  {% endif %}
   {% if f.fix_suggestion %}
   <details open><summary>修复建议（{{ f.fix_suggestion.summary }}）</summary>
   <pre>{{ f.fix_suggestion.diff }}</pre></details>
