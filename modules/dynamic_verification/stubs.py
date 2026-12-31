@@ -147,6 +147,13 @@ class _StubLoader(Loader):
         return None
 
 
+#: 不伪造的密码学/可选依赖顶级包：许多库（如 PyJWT）用 try/except ImportError 探测可选
+#: 加密后端；伪造占位模块会让它们误以为依赖存在，进而在抽象类/属性上崩溃。
+_NO_STUB_TOP: frozenset[str] = frozenset({
+    "cryptography", "Crypto", "nacl", "bcrypt", "cffi", "OpenSSL",
+})
+
+
 class PermissiveStubFinder(MetaPathFinder):
     """位于 meta_path 末尾的宽容 Finder。"""
 
@@ -160,6 +167,9 @@ class PermissiveStubFinder(MetaPathFinder):
         """
         # 顶层内部模块（本工程/标准前置）不伪造：交由导入系统报真实错误
         if fullname.split(".")[0] in ("modules", "__main__"):
+            return None
+        # 可选加密后端不伪造：让库按真实 ImportError 走降级分支
+        if fullname.split(".")[0] in _NO_STUB_TOP:
             return None
         # 已加载的真实顶级模块下缺失的名字（如 from collections import Container）：
         # 不伪造子模块，否则 IMPORT_FROM 拿到的是占位模块（不能当类基类）；

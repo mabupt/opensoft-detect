@@ -125,25 +125,48 @@ try:
         pass
 except Exception:
     pass
-# 以真实模块名载入（否则 `from app import app` 会二次导入应用导致两个实例/守卫失效）
+# 以真实模块名/包名载入（否则 `from app import app` 会二次导入；包内相对导入也会失败）
 _mod_name = os.path.splitext(os.path.basename(_mod_path))[0]
-_existing = sys.modules.get(_mod_name)
-if _existing is not None and getattr(_existing, "__file__", None) \
-        and os.path.abspath(_existing.__file__) == os.path.abspath(_mod_path):
-    _mod = _existing
-else:
-    if _existing is not None:
-        _mod_name = "_probe_" + _mod_name
-    _spec = importlib.util.spec_from_file_location(_mod_name, _mod_path)
-    _mod = importlib.util.module_from_spec(_spec)
-    sys.modules[_mod_name] = _mod
-    try:
-        _spec.loader.exec_module(_mod)
-    except Exception as _e:
-        import traceback as _tb
-        print(json.dumps({"error": "import_failed",
-                          "detail": (str(_e)[:300] + " | " + _tb.format_exc()[-700:])[:1000]}))
-        sys.exit(0)
+_mod = None
+_pkg_err = ""
+try:
+    _is_pkg_init = os.path.basename(_mod_path) == "__init__.py"
+    if _is_pkg_init and os.path.isfile(os.path.join(_app_dir, "__init__.py")):
+        _parent_dir = os.path.dirname(_app_dir)
+        if _parent_dir and _parent_dir not in sys.path:
+            sys.path.insert(0, _parent_dir)
+        _pkg_name = os.path.basename(_app_dir)
+        _mod = importlib.import_module(_pkg_name)
+        _mod_name = _pkg_name
+    elif os.path.isfile(os.path.join(_app_dir, "__init__.py")):
+        _parent_dir = os.path.dirname(_app_dir)
+        if _parent_dir and _parent_dir not in sys.path:
+            sys.path.insert(0, _parent_dir)
+        _pkg_name = os.path.basename(_app_dir)
+        _mod = importlib.import_module(_pkg_name + "." + _mod_name)
+except Exception as _pe:
+    _mod = None
+    import traceback as _tb2
+    _pkg_err = (str(_pe)[:200] + " | " + _tb2.format_exc()[-500:])[:800]
+if _mod is None:
+    _existing = sys.modules.get(_mod_name)
+    if _existing is not None and getattr(_existing, "__file__", None) \
+            and os.path.abspath(_existing.__file__) == os.path.abspath(_mod_path):
+        _mod = _existing
+    else:
+        if _existing is not None:
+            _mod_name = "_probe_" + _mod_name
+        _spec = importlib.util.spec_from_file_location(_mod_name, _mod_path)
+        _mod = importlib.util.module_from_spec(_spec)
+        sys.modules[_mod_name] = _mod
+        try:
+            _spec.loader.exec_module(_mod)
+        except Exception as _e:
+            import traceback as _tb
+            print(json.dumps({"error": "import_failed",
+                              "detail": (str(_e)[:300] + " | " + _tb.format_exc()[-700:]
+                                         + (" || pkg: " + _pkg_err if _pkg_err else ""))[:1500]}))
+            sys.exit(0)
 
 # ---- 3) 找 Flask 实例并驱动路由 ----
 _app = getattr(_mod, "app", None)
