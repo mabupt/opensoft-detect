@@ -410,6 +410,13 @@ def _uri_to_path(uri: Any, target_root: Optional[Path]) -> str:
     return text
 
 
+#: CodeQL 部分规则的 SARIF CWE 标签不够具体，补映射（如 template-injection 标签为 CWE-074，
+#: 实际对应 CWE-1336 SSTI；不改变规则本身，只补齐评测/报告使用的 CWE 集）
+_CODEQL_RULE_EXTRA_CWE: dict[str, list[str]] = {
+    "py/template-injection": ["CWE-1336", "CWE-94", "CWE-95"],
+}
+
+
 def parse_codeql_sarif(raw: dict[str, Any], target_root: Optional[Path] = None) -> list[Finding]:
     """解析 CodeQL 的 SARIF 2.1.0 JSON 为 Finding 列表。
 
@@ -488,7 +495,8 @@ def parse_codeql_sarif(raw: dict[str, Any], target_root: Optional[Path] = None) 
                 rule_url=str(rule.get("help_uri") or ""),
                 severity=severity,
                 message=message,
-                cwe_ids=_cwe(rule["tags"] + [rid]),
+                cwe_ids=_cwe(rule["tags"] + [rid]
+                             + _CODEQL_RULE_EXTRA_CWE.get(rid, [])),
                 file_path=file_path,
                 location=loc,
                 taint_flow=_codeql_codeflow_steps(res, target_root),

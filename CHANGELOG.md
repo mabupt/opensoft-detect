@@ -65,6 +65,10 @@
   补齐 `log_injection` / `insecure_random` 类别归一化。
 - **`yaml.unsafe_load` 动态打点默认启用**（此前在承载表但不在 `DEFAULT_ENABLED_SINKS`）。
 - `report.py` 统一使用 `enrichment.attack_matrix`。
+- **CodeQL template-injection CWE 补全**：`py/template-injection` 的 SARIF 标签为 CWE-074，补充
+  CWE-1336/94/95（SSTI）后 GT 可正确匹配；pythonssti 动态 confirmed 计入 TP。
+- **Django 环境不兼容归类**：`django_setup_failed` 中的 TypeError/AttributeError 等也归为
+  `env_incompatible`（旧版 Django 1.9 在 Python 3.11 失败不计入可测试失败）。
 - **LLM 排除策略收紧**：只有高置信非凭据 `false_positive` 保持自动排除；中/低置信 FP 与
   硬编码凭据/密钥类 FP 降为 `unverified`（报告归 possible，进入复核）；prompt v1.8 明确
   SECRET_KEY 等实际使用密钥即使位于 config/初始化/测试种子也应判 TP，FP 必须 high 置信。
