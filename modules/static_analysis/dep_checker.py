@@ -23,7 +23,6 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from config import ToolConfig
 from models import (ConfidenceLevel, Finding, Location, Severity, ToolName,
                     VulnerabilityStatus)
 from modules.preprocess.manifest import load_manifest

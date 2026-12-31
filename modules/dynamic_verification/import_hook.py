@@ -125,11 +125,6 @@ class _SqliteProxy:
         return iter(object.__getattribute__(self, "_obj"))
 
 
-def sink_name_of(qualified: str) -> str:
-    """由限定名取末段 sink 名（os.system -> system）。"""
-    return qualified.rsplit(".", 1)[-1]
-
-
 class SinkPatcherFinder:
     """运行时危险函数打点器（Import Hook + 全局替换）。
 
@@ -406,13 +401,6 @@ class SinkPatcherFinder:
         self._wrapper_cache[id(orig)] = wrapper
         return wrapper
 
-    def configure_sinks(self, sink_names: Optional[set[str]]) -> None:
-        """按 Finding 重新限定启用的 sink 集合。
-
-        :param sink_names: sink 名集合；None 恢复默认。
-        """
-        self.enabled_sinks = set(sink_names) if sink_names else set(DEFAULT_ENABLED_SINKS)
-
     # ------------------------------------------------------------------
     # Finder 协议（py2 legacy 风格 find_module / load_module + py3 find_spec）
     # ------------------------------------------------------------------
@@ -485,17 +473,3 @@ class SinkPatcherFinder:
                 or fullname.startswith("modules.")
                 or fullname.startswith("opensoft")
                 or fullname in ("__main__", "builtins"))
-
-
-def install_default(tracker_a: SinkCallTracker, checker_b: TaintChecker,
-                    enabled_sinks: Optional[set[str]] = None) -> SinkPatcherFinder:
-    """便捷入口：构造并安装三层补丁。
-
-    :param tracker_a: 轨道A 记录器。
-    :param checker_b: 轨道B 检测器。
-    :param enabled_sinks: 启用的 sink 集合。
-    :return: 已安装的 finder。
-    """
-    finder = SinkPatcherFinder(tracker_a, checker_b, enabled_sinks=enabled_sinks)
-    finder.install()
-    return finder

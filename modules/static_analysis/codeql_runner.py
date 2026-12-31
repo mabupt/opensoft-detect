@@ -18,11 +18,9 @@ import logging
 import os
 import shutil
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from config import ToolConfig
 from models import Finding, ToolName
 from modules.preprocess.manifest import (load_manifest, scan_scope_dirname_groups)
 from modules.static_analysis.base import AnalyzerBase

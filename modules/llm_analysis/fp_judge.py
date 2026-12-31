@@ -28,7 +28,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from config import Config
 from models import (ConfidenceLevel, Finding, FixSuggestion, VulnerabilityStatus)
 from modules.llm_analysis.client import LLMClient
 from modules.llm_analysis.knowledge_base import VulnerabilityKB

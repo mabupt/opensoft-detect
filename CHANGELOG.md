@@ -35,4 +35,4 @@
 - 未检出 ≠ 无漏洞：`retry_poc` 类多为"非污点直达型"（SQL 懒执行、日志泄露等），需按类别的断言 oracle。
 - CodeQL 对"自定义消毒函数"存在系统性误报，已用跨文件切片 + 守卫后过滤缓解，仍建议人工复核。
 - 动态验证目前覆盖 Flask / Django / FastAPI；bottle、CherryPy 等不在范围内。
-- 详见 [docs/HARDENING.md](docs/HARDENING.md) 与 [docs/EVAL_real.md](docs/EVAL_real.md)。
+- 详见 [docs/HARDENING.md](docs/HARDENING.md)。

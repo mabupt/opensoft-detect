@@ -12,7 +12,7 @@
 4. 按**双轨判定**回写：
    - A+B 都触发 -> confirmed（status=DYNAMIC_CONFIRMED、test_status=confirmed、
      写 KB 闭环）
-   - 仅 A -> retry_poc（标记被传递清洗，可走 poc.py 的 LLM 重试）
+   - 仅 A -> retry_poc（标记被清洗/参数未到位，由反馈闭环继续重试）
    - 均未触发 -> not_reproduced（**保守：不自动降级为误报**）
 5. 无法驱动/跑不起来 -> 降级 skip_reason（app_unreachable / no_entry_driver 等）。
 """
@@ -32,7 +32,6 @@ from config import Config
 from models import (ConfidenceLevel, Finding, Location, Severity, ToolName,
                     VulnerabilityStatus)
 from modules.dynamic_verification.entry_driver import EntryDriver
-from modules.dynamic_verification.poc import PocGenerator
 from modules.dynamic_verification.sandbox import DockerExecutor, decide_deployment
 
 logger = logging.getLogger("opensoft_detect.dynamic_verification")
@@ -137,18 +136,16 @@ def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
         ctx: dict = finding.metadata.get("code_context") or {}
         code: str = (ctx.get("text") or "")[:3000]
         route_hints: list = finding.metadata.get("route_summary") or []
-        reads = sorted({str(k) for k in (finding.metadata.get("input_reads") or [])}) \
-            if finding.metadata.get("input_reads") else []
         if not code:
             return {}
         system = (
-            "# prompt_v=param.1\n你为 Web 漏洞动态验证设计请求参数。只输出 JSON，结构：\n"
+            "# prompt_v=param.2\n你为 Web 漏洞动态验证设计请求参数。只输出 JSON，结构：\n"
             '{"params": {"<参数名>": "<值或 __CAN__>"}, "files": ["<文件字段名>"]}\n'
             "规则：把能到达 sink 的输入参数值设为 __CAN__；只需真正相关字段；"
             "需要上传文件的视图在 files 中给出字段名。不要输出其它文字。")
         user = (
             f"rule={finding.rule_id}\nsink 行={finding.location.start_line if finding.location else '?'}\n"
-            f"候选路由={route_hints}\n已读参数={reads}\n"
+            f"候选路由={route_hints}\n"
             f"代码上下文：\n```python\n{code}\n```\n请给出请求参数设计。")
         resp = client.chat_json(system, user)
         params_raw = resp.get("params") or {}
@@ -225,8 +222,6 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
     logger.info("部署计划 kind=%s | docker=%s | image=%s | attempt=%s | reason=%s",
                 plan["kind"], docker_ok, image_ok, attempt, plan["reason"])
 
-    from modules.llm_analysis.roles import get_role_client
-    poc = PocGenerator(get_role_client("poc_writer", config.llm))
     driver = EntryDriver()
     scratch: Path = config.paths.output_dir / ".probe_tmp"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -277,7 +272,7 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
     def _run_one(finding: Finding) -> dict[str, Any]:
         entry, params = prep.get(finding.id, (None, None))
         exec_ = _executor_for_thread() if dyn_concurrency > 1 else executor
-        return _handle_one(finding, exec_, docker_ok, image_ok, plan, poc,
+        return _handle_one(finding, exec_, docker_ok, image_ok, plan,
                            manifest, attempt, driver, scratch, config,
                            pre_entry=entry, pre_params=params)
 
@@ -295,7 +290,7 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
         try:
             feedback_stats = _run_feedback_loop(
                 candidates, results, prep, _executor_for_thread, docker_ok, image_ok,
-                plan, manifest, attempt, driver, scratch, config, http_mode, poc)
+                plan, manifest, attempt, driver, scratch, config, http_mode)
         except Exception as exc:  # noqa: BLE001
             logger.warning("动态反馈闭环异常（忽略）：%s", exc)
 
@@ -308,38 +303,10 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
             confirmed_ids.append(finding.id)
             logger.info("动态验证 confirmed：%s", finding.id)
         elif dynamic.get("verdict") == "retry_poc":
-            logger.warning("动态验证 retry_poc（标记被清洗，可 LLM PoC 重试）：%s", finding.id)
+            logger.warning("动态验证 retry_poc（标记被清洗/参数未到位）：%s", finding.id)
         else:
             logger.info("动态验证 %s：%s（%s）", dynamic.get("verdict"), finding.id,
                         dynamic.get("skip_reason") or dynamic.get("detail", "")[:60])
-
-    # retry_poc 的 LLM PoC 生成并发执行（串行时每个 retry_poc 候选 1 次 LLM 调用）
-    # 性能优化：该步骤产物仅写入 metadata.dynamic.poc（rounds/source_inject），不参与判定；
-    # 默认跳过以省 LLM 额度/耗时，需要时设 OPENSOFT_DYNAMIC_POC_LLM=1 开启。
-    poc_llm_on: bool = os.environ.get("OPENSOFT_DYNAMIC_POC_LLM", "0").strip().lower() in ("1", "true", "yes")
-    retry_targets: list[Finding] = [
-        f for f in candidates
-        if (f.metadata.get("dynamic") or {}).get("verdict") == "retry_poc"] if poc_llm_on else []
-    if not retry_targets:
-        for f in candidates:
-            d = f.metadata.get("dynamic") or {}
-            if d.get("verdict") == "retry_poc" and d.get("poc") == {"pending": True}:
-                d["poc"] = {"skipped": "disabled by default (set OPENSOFT_DYNAMIC_POC_LLM=1 to enable)"}
-    if retry_targets:
-        from concurrent.futures import ThreadPoolExecutor
-
-        def _gen_poc(f: Finding) -> tuple[str, dict[str, Any]]:
-            try:
-                gen = poc.retry_loop(f, is_b_lost=lambda: False)
-                return f.id, {"rounds": gen.get("round"),
-                              "source_inject": gen.get("source_inject", False)}
-            except Exception as exc:  # noqa: BLE001
-                return f.id, {"error": str(exc)[:200]}
-
-        by_id = {f.id: f for f in retry_targets}
-        with ThreadPoolExecutor(max_workers=dyn_concurrency) as ex:
-            for fid, info in ex.map(_gen_poc, retry_targets):
-                by_id[fid].metadata["dynamic"]["poc"] = info
 
     _store_confirmed_to_kb(config, findings, confirmed_ids)
 
@@ -383,7 +350,6 @@ def _handle_one(finding: Finding,
                 docker_ok: bool,
                 image_ok: bool,
                 plan: dict[str, Any],
-                poc: PocGenerator,
                 manifest: dict[str, Any],
                 attempt: bool,
                 driver: EntryDriver,
@@ -500,9 +466,6 @@ def _handle_one(finding: Finding,
         rec["policy_samples"] = result.get("policy_samples") or []
     if auth_hit:
         rec["auth_bypass_samples"] = bypass_samples[:3]
-    if verdict == "retry_poc":
-        # PoC 生成可能调用 LLM（较慢）：在 run() 中并发补全，这里只占位
-        rec["poc"] = {"pending": True}
     return rec
 
 
@@ -514,7 +477,7 @@ def _run_feedback_loop(candidates: list[Finding], results: list[dict[str, Any]],
                        prep: dict[str, Any], executor_getter: Any,
                        docker_ok: bool, image_ok: bool, plan: dict[str, Any],
                        manifest: dict[str, Any], attempt: bool, driver: EntryDriver,
-                       scratch: Path, config: Config, http_mode: bool, poc: PocGenerator
+                       scratch: Path, config: Config, http_mode: bool
                        ) -> dict[str, Any]:
     """对 retry_poc / 探针报错的候选做有界反馈重试（并发 + 记忆 + 预算）。
 
@@ -651,7 +614,7 @@ def _run_feedback_loop(candidates: list[Finding], results: list[dict[str, Any]],
                 break
             cur_params = {**cur_params, **next_params}
             prev_analysis = analysis
-            new_rec = _handle_one(finding, executor_getter(), docker_ok, image_ok, plan, poc,
+            new_rec = _handle_one(finding, executor_getter(), docker_ok, image_ok, plan,
                                   manifest, attempt, driver, scratch, config,
                                   pre_entry=entry, pre_params=cur_params)
             attempt["result"] = {"verdict": new_rec.get("verdict"),

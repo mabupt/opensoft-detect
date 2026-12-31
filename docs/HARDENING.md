@@ -26,13 +26,13 @@
 - **外部服务可选**：Qdrant 不可达跳过向量检索；Docker 不可达则动态整体降级并记录 `skip_reason`；
   缺少 `jinja2` 时仅输出 JSON 报告，不中断流程。
 - **有界行为**：所有子进程与网络调用均有超时；供给与探针有硬上限；重型工程按规则立即止损。
-- **可复现**：中间产物与报告全部落 `output/`，`scripts/bench.py` 一键执行 + 归档 + 回归断言。
+- **可复现**：中间产物与报告全部落 `output/`，`scripts/eval_realvuln.py` / `scripts/eval_securityeval.py` 按 ground truth 口径评测。
 
 ## 三、通用性矩阵
 
 | 能力 | 支持范围 | 备注 |
 |---|---|---|
-| 静态分析（.py） | 任意 Python 工程 | CodeQL + Semgrep，规则见 `rules/semgrep/` |
+| 静态分析（.py） | 任意 Python 工程 | Semgrep + Bandit + CodeQL，规则见 `rules/semgrep/` |
 | 依赖审计 | requirements / pyproject / dist-info | OSV 精确 pin + 本地缓存 |
 | 动态 sink 探针 | **Flask / Django / FastAPI** | 五类 sink + 策略型（weak_hash） |
 | 路线级 DAST | **Django**（缺鉴权 / 反射 XSS / 缺 CSRF）· **FastAPI**（反射 XSS） | 不依赖静态发现，独立产出 Finding |
@@ -46,7 +46,7 @@
 2. **守卫后过滤可能误降真阳性**——但只降级为"待复核"，不丢证据（`guard_postfilter` 记录在案）。
 3. **OSV 缓存 TTL 7 天**：期间新增 CVE 不会更新（可删 `output/.cache/` 强制刷新）。
 4. **重型工程被设计性跳过**；如需支持需上调阈值并接受长构建时间。
-5. 真实项目精度仍受静态规则与模型判别力限制（见 [EVAL_real.md](EVAL_real.md)）。
+5. 真实项目精度仍受静态规则与模型判别力限制（用 `scripts/eval_realvuln.py` 对 RealVuln 项目评测）。
 
 ## 五、事故复盘：探针写坏被测源码（confirmed 15 → 2）
 
@@ -67,9 +67,7 @@
 3. **桩让位于迟到的 finder**：部分库（如 `six.moves`）在导入时才把 finder 追加到 `meta_path` 尾部；
    不让位会把 `urllib3` / `requests` 的惰性属性伪造成占位对象（曾导致 16 条 `app_unreachable`）；
 4. **`from X import Y` 缺属性兜底**：`install_import_fallback()` 为已导入的真实模块补 PEP 562 `__getattr__` 并重试
-   （IMPORT_FROM 阶段抛错不经过 `__import__`，只能这样兜底）；
-5. **归档不再串名**：`run_bench.archive()` 只归档 `mtime >= 本次开始` 的产物并写 `STALE.txt`；
-   对历史串名目录加 `INVALID_ARCHIVE.txt` 标注。
+   （IMPORT_FROM 阶段抛错不经过 `__import__`，只能这样兜底）。
 
 **修复后实测**：静态 320 → 动态 **confirmed 14**（11 code + 3 DAST）、`retry_poc` 6、宿主语料零改动。
 

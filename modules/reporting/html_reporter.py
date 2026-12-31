@@ -27,7 +27,7 @@ class HtmlReporter:
 
     def __init__(self) -> None:
         """构造渲染器。"""
-        from jinja2 import Environment, FileSystemLoader, select_autoescape
+        from jinja2 import Environment
 
         # 模板内嵌（inline），保证单文件可运行
         self.template_str = _TEMPLATE

@@ -296,19 +296,6 @@ class QdrantVectorStore:
                 break
         return out
 
-    def count_by_source(self, source: str) -> int:
-        """统计指定 source 的条目数（验证/调试用）。
-
-        :param source: source 值（CWE/ATTACK/KEV）。
-        :return: 数量。
-        """
-        from qdrant_client import models
-        return self.client.count(
-            collection_name=self.collection,
-            count_filter=models.Filter(must=[
-                models.FieldCondition(key="source", match=models.MatchValue(value=source))]),
-        ).count
-
 
 def _payload_to_text(payload: dict[str, Any], max_len: int = 400) -> str:
     """把一条知识 payload 压成简短文本（name + 可用文本字段，截断）。

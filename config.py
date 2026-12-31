@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 # 工作区根目录：以本文件所在目录为准（config.py 位于项目根）
 WORKSPACE_ROOT: Path = Path(__file__).resolve().parent
@@ -97,13 +97,10 @@ class QdrantConfig:
     host: str = "localhost"
     port: int = 6333
     collection_name: str = "security_knowledge"              # 知识库主集合
-    storage_path: Path = WORKSPACE_ROOT / "qdrant_storage"
-    embedding_provider: str = "fastembed"
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     # 嵌入模型本地持久缓存（项目内目录，避免 %TEMP% 被系统清理后每次重下）
     embedding_cache_dir: Path = WORKSPACE_ROOT / "models" / "fastembed_cache"
     embedding_dim: int = 384
-    sparse_model: str = "Qdrant/bm25"
     top_k: int = 5
     similarity_threshold: float = 0.6
 
@@ -313,7 +310,6 @@ class DockerConfig:
     """动态验证（模块4）Docker 沙箱参数。"""
 
     image: str = "python:3.11-slim"
-    network_mode: str = "none"
     memory_limit: str = "512m"
     cpu_limit: float = 1.0
     timeout_seconds: int = 60

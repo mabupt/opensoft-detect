@@ -19,7 +19,6 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from typing import Optional
 
 from config import ToolConfig
 from models import Finding, ToolName

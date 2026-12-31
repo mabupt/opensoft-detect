@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from config import Config
 from models import Finding, FixSuggestion, VulnerabilityStatus
-from modules.reporting.enrichment import map_cwe_to_attack, technique_name
+from modules.reporting.enrichment import attack_matrix, map_cwe_to_attack, technique_name
 from modules.reporting.stats import classify_confidence, summarize
 
 logger = logging.getLogger("opensoft_detect.reporting")
@@ -206,7 +206,7 @@ class ReportAssembler:
 
         # 3) CWE-ATT&CK 关联
         matrix = {}
-        for tech, cwes in sorted(_attack_matrix(findings).items()):
+        for tech, cwes in sorted(attack_matrix(findings).items()):
             matrix[tech] = {"name": technique_name(tech), "cwes": dict(sorted(cwes.items()))}
 
         # 4) 置信度分组 + 每条附 confidence/attacks
@@ -266,14 +266,3 @@ class ReportAssembler:
             "fix_suggest": self.config.fix_suggest,
             "skip_dynamic": self.config.skip_dynamic,
         }
-
-
-def _attack_matrix(findings: list[Finding]) -> dict[str, dict[str, int]]:
-    """(technique -> cwe -> count) 矩阵。"""
-    matrix: dict[str, dict[str, int]] = {}
-    for f in findings:
-        for tech in map_cwe_to_attack(f.cwe_ids):
-            row = matrix.setdefault(tech, {})
-            for cid in f.cwe_ids:
-                row[cid] = row.get(cid, 0) + 1
-    return matrix

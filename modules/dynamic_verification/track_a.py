@@ -2,17 +2,15 @@
 
 "轨道A"策略：**无差别记录**所有命中 sink 的函数调用——无论参数是否带污点。
 价值在于：只要 sink 被执行即证明该代码路径可达，且当轨道B 因污点标记在
-传播中被清洗而丢失时，轨道A 仍然给出"执行到危险点"的旁证，触发 PoC 重试。
+传播中被清洗而丢失时，轨道A 仍然给出"执行到危险点"的旁证，由反馈闭环重试。
 
-记录统一缓冲在 :attr:`SinkCallTracker._sink_calls` 列表，进程结束由
-runner 导出为 JSON，避免被测代码内 IO 干扰执行路径。
+记录统一缓冲在 :attr:`SinkCallTracker._sink_calls` 列表。
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from pathlib import Path
 from typing import Any, Optional
 
 
@@ -59,14 +57,6 @@ class SinkCallTracker:
         with self._lock:
             return list(self._sink_calls)
 
-    def calls_for(self, finding_id: str) -> list[dict[str, Any]]:
-        """筛出关联某 Finding 的记录。
-
-        :param finding_id: Finding ID。
-        :return: 记录列表。
-        """
-        return [c for c in self.calls() if c["finding_id"] == finding_id]
-
     def call_count(self) -> int:
         """当前缓冲条数。"""
         return len(self._sink_calls)
@@ -75,18 +65,6 @@ class SinkCallTracker:
         """清空缓冲（新一轮测试前调用）。"""
         with self._lock:
             self._sink_calls.clear()
-
-    def export(self, out_path: Path) -> str:
-        """把记录导出为 JSON 落盘。
-
-        :param out_path: 输出文件路径。
-        :return: 写入路径字符串。
-        """
-        import json
-        out_path = out_path.resolve()
-        out_path.write_text(
-            json.dumps(self.calls(), ensure_ascii=False, indent=2), encoding="utf-8")
-        return str(out_path)
 
 
 def _repr_limited(obj: Any, limit: int = 200) -> str:

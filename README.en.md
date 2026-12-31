@@ -16,8 +16,8 @@ slicing / routing / CWE enrichment → LLM triage (with a knowledge-base feedbac
 JSON/HTML reports (four confidence tiers, CWE→ATT&CK mapping, fix diffs).
 
 > Measured on an intentionally vulnerable Django lab (pygoat, generic code with no per-project
-> special-casing): 320 static findings · LLM triage TP 305 / FP 17 ·
-> **14 dynamically confirmed** (including 3 independently discovered by DAST) / 6 retry_poc.
+> special-casing): 479 static findings · LLM triage TP 434 / FP 45 ·
+> **28 dynamically confirmed** (including 3 independently discovered by DAST) / 22 retry_poc.
 
 ## Architecture (6 modules)
 
@@ -65,8 +65,9 @@ python main.py --target <project-path>
 # With dynamic verification (probes run against a COPY of the target — your sources stay untouched)
 python main.py --target <project-path> --attempt-dynamic
 
-# One-shot benchmark: full pipeline + archive to output/bench/<name>/ + summary
-python scripts/bench.py --target <project-path> --name <archive-name> --attempt-dynamic
+# Evaluation (optional): SecurityEval / RealVuln scoring
+python scripts/eval_securityeval.py --findings output/findings.json --root <SecurityEval dir>
+python scripts/eval_realvuln.py --gt <ground-truth.json> --root <project-path> --findings output/findings.json
 
 # Other useful flags
 --fix-suggest              generate fix diffs for dynamically confirmed findings (LLM, fact-checked)
@@ -105,6 +106,4 @@ NEW → UNDER_REVIEW → TRUE_POSITIVE → DYNAMIC_CONFIRMED → FIX_SUGGESTED
 
 - [docs/HARDENING.md](docs/HARDENING.md) — portability, stability and reliability engineering notes
   (degradation matrix and incident post-mortems)
-- [docs/EVAL_real.md](docs/EVAL_real.md) — evaluation on real-world projects (manual triage of chainlit / pyload)
-- [docs/LLM_OPTIMIZATION.md](docs/LLM_OPTIMIZATION.md) — LLM triage design (caching / routing / circuit breaking / feedback loop)
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)

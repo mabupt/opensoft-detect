@@ -13,8 +13,8 @@
 LLM 误报研判（含知识库闭环）→ **容器内动态实证**（双轨污点检测 + 路线级 DAST）→
 JSON/HTML 报告（四级置信度、CWE-ATT&CK 关联、修复 Diff）。
 
-> 实测（人工靶场 pygoat，通用代码无特判）：静态 320 条 · LLM 研判 TP 305 / FP 17 ·
-> **动态 confirmed 14**（含 3 条 DAST 独立发现）/ retry_poc 6。
+> 实测（人工靶场 pygoat，通用代码无特判）：静态 479 条 · LLM 研判 TP 434 / FP 45 ·
+> **动态 confirmed 28**（含 3 条 DAST 独立发现）/ retry_poc 22。
 
 ## 系统架构（6 大模块）
 
@@ -94,8 +94,9 @@ python main.py --target <项目路径>
 # 含动态验证（容器探针；被测工程以副本挂载，不会改动宿主源码）
 python main.py --target <项目路径> --attempt-dynamic
 
-# 一键基准：全流程 + 归档 output/bench/<name>/ + 摘要
-python scripts/bench.py --target <项目路径> --name <归档名> --attempt-dynamic
+# 评测（可选）：SecurityEval / RealVuln 口径
+python scripts/eval_securityeval.py --findings output/findings.json --root <SecurityEval 目录>
+python scripts/eval_realvuln.py --gt <ground-truth.json> --root <项目路径> --findings output/findings.json
 
 # 其它常用开关
 --fix-suggest              为动态确认的漏洞生成修复 Diff（LLM，带事实校验）
@@ -133,5 +134,3 @@ NEW → UNDER_REVIEW → TRUE_POSITIVE → DYNAMIC_CONFIRMED → FIX_SUGGESTED
 ## 文档
 
 - [docs/HARDENING.md](docs/HARDENING.md) — 通用性 / 稳定性 / 可靠性加固记录（含降级矩阵与事故复盘）
-- [docs/EVAL_real.md](docs/EVAL_real.md) — 真实项目评测报告（chainlit / pyload 人工判读）
-- [docs/LLM_OPTIMIZATION.md](docs/LLM_OPTIMIZATION.md) — LLM 研判的工程化设计（缓存 / 路由 / 熔断 / 闭环）

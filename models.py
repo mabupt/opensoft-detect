@@ -272,24 +272,6 @@ class Finding:
             created_at=str(d.get("created_at") or datetime.now().isoformat(timespec="seconds")),
         )
 
-    def matches_query(self, query: str) -> bool:
-        """判断本 Finding 是否命中过滤关键词（文件/规则/消息模糊匹配）。
-
-        命中范围：file_path、rule_id、rule_name、message、各 CWE 编号。
-        查询忽略大小写。
-
-        :param query: 用户过滤关键词。
-        :return: 命中返回 True。
-        """
-        q: str = (query or "").strip().lower()
-        if not q:
-            return True
-        haystack: str = " | ".join([
-            self.file_path, self.rule_id, self.rule_name, self.message,
-            " ".join(self.cwe_ids),
-        ]).lower()
-        return q in haystack
-
 
 # ---------------------------------------------------------------------------
 # 嵌套结构的序列化 / 反序列化辅助函数

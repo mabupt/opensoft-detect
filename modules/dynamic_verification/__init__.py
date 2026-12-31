@@ -9,8 +9,8 @@
 - **双轨检测**（track_a / track_b）：
   轨道A 无差别记录 sink 调用；轨道B 检测参数是否携带 ``__TAINT_xxx__`` 标记。
   双轨均触发=confirmed；仅A=retry_poc；均无=rejected。
-- **PoC 与重试**（poc.py）：LLM 先输出 analysis 再输出 test_input（"先分析再动手"），
-  A 触发而 B 丢失时最多重试 3 轮，末轮启用 source 点注入标记兜底。
+- **动态反馈闭环**（feedback.py + runner._run_feedback_loop）：retry_poc / 探针报错时把
+  参数与探针输出交给 LLM 改参重试（有界轮数、并发、token 预算），成功参数写入 AgentMemory。
 - **沙箱与降级**（sandbox.py）：DockerExecutor 隔离执行 + 部署降级决策
   （compose -> sqlite -> non_db_only -> app_unreachable）。
 

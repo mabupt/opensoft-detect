@@ -179,12 +179,6 @@ def _slug(text: str) -> str:
     return "".join(c for c in text if c.isalnum() or c == "_")[:40] or "src"
 
 
-def reset_taint() -> None:
-    """清空标记（新一轮测试前调用）。"""
-    with _registry_lock:
-        _taint_registry.clear()
-
-
 def _iter_scalar(args: tuple[Any, ...],
                  kwargs: Optional[dict[str, Any]] = None):
     """递归产出实参里的字符串标量及其路径描述（含 tuple/list/dict 值）。

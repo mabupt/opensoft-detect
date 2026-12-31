@@ -124,15 +124,6 @@ def iter_scan_scope(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return list(manifest.get("scan_scope") or [])
 
 
-def scan_scope_paths(manifest: dict[str, Any]) -> list[str]:
-    """返回 scan_scope 中每个文件的绝对路径字符串。
-
-    :param manifest: 清单字典。
-    :return: 绝对路径列表。
-    """
-    return [entry["path"] for entry in iter_scan_scope(manifest) if entry.get("path")]
-
-
 def scan_scope_dirname_groups(manifest: dict[str, Any]) -> list[str]:
     """按文件所在目录去重，返回"扫描文件覆盖的最短目录前缀集"。
 

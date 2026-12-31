@@ -25,26 +25,6 @@ logger = logging.getLogger("opensoft_detect.dynamic_verification.provision")
 _BASE_IMAGE: str = "python:3.11-slim"
 
 
-def detect_requirements(target: Path) -> Optional[Path]:
-    """在目标工程里找依赖清单（requirements*.txt，浅层优先）。
-
-    :param target: 目标工程目录。
-    :return: 清单路径或 None。
-    """
-    target = target.resolve()
-    if not target.is_dir():
-        return None
-    exact = target / "requirements.txt"
-    if exact.is_file():
-        return exact
-    cands = [p for p in target.rglob("requirements*.txt")
-             if "venv" not in p.as_posix() and "node_modules" not in p.as_posix()]
-    if not cands:
-        return None
-    cands.sort(key=lambda p: len(p.relative_to(target).parts))
-    return cands[0]
-
-
 def detect_install_targets(target: Path) -> list[Path]:
     """发现可安装目标：requirements*.txt 优先；否则 pyproject/setup.py 所在目录。
 

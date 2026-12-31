@@ -1168,15 +1168,6 @@ class EntryDriver:
         return {"missing_auth": [], "xss": [], "csrf": []}
 
     @staticmethod
-    def parse_dast_result(stdout: str) -> list[dict[str, Any]]:
-        """解析 DAST 探针输出中的"缺鉴权"路由列表（兼容旧调用）。
-
-        :param stdout: 容器输出。
-        :return: 可疑路由列表。
-        """
-        return EntryDriver.parse_dast_full(stdout)["missing_auth"]
-
-    @staticmethod
     def parse_result(stdout: str) -> Optional[dict[str, Any]]:
         """从探针 stdout 解析最后一行 JSON。
 

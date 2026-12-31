@@ -1,12 +1,8 @@
-"""AST 路由与参数提取（RouteExtractor / ParamExtractor）。
+"""AST 路由提取（RouteExtractor）。
 
-基于 Python 原生 ``ast`` 对单个源码文件做静态结构分析，回答模块2 富化关心的
-两个问题：
-1. 该文件暴露了哪些 HTTP 路由（Flask / FastAPI / Django）？—— RouteExtractor
-2. 路由处理函数接收哪些"外部可控"参数？—— ParamExtractor
-
-这两个信息用于判断一个静态告警是否**外部可达**，是 LLM 误报研判（模块3）
-与动态验证（模块4）做可达性判断的依据。
+基于 Python 原生 ``ast`` 对单个源码文件做静态结构分析，提取该文件暴露的
+HTTP 路由（Flask / FastAPI / Django），用于判断静态告警是否**外部可达**，
+是 LLM 误报研判（模块3）与动态验证（模块4）做可达性判断的依据。
 
 实现要点：
 - 不依赖第三方 Web 框架运行时，全部用 ast 在源码层面识别：
@@ -21,7 +17,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Optional
 
 from models import Location, RouteInfo
 
@@ -300,78 +296,3 @@ class RouteExtractor:
             entry_location=Location(file_str, item.lineno, item.end_lineno or item.lineno),
         )
 
-
-# ---------------------------------------------------------------------------
-# ParamExtractor
-# ---------------------------------------------------------------------------
-
-class ParamExtractor:
-    """从处理函数/路由模板中提取"外部可控"的参数名。"""
-
-    def __init__(self) -> None:
-        """构造参数提取器。"""
-        self._route = RouteExtractor()
-
-    def from_route(self, route: RouteInfo) -> list[str]:
-        """由 RouteInfo 直接给出参数（路由模板参数 + 签名参数）。
-
-        :param route: 路由信息。
-        :return: 参数名列表。
-        """
-        return list(route.parameters)
-
-    def from_function(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-        """提取函数中被视为"外部可控"的参数名。
-
-        来源：
-        1. 函数签名普通参数（排除 self/cls）；
-        2. 函数体内对常见 request 对象取数的目标名（request.args.get('x') 等）。
-
-        :param func: 函数定义节点。
-        :return: 参数名列表。
-        """
-        params: list[str] = []
-        seen: set[str] = set()
-
-        def add(p: str) -> None:
-            if p and p not in seen:
-                seen.add(p)
-                params.append(p)
-
-        # 1) 位置/关键字参数
-        for a in func.args.args:
-            if a.arg not in {"self", "cls"}:
-                add(a.arg)
-        for a in func.args.kwonlyargs:
-            if a.arg not in {"self", "cls"}:
-                add(a.arg)
-        # 2) 请求取值目标：request.args.get('k',...) / kwargs.get('k')
-        for sub in ast.walk(func):
-            if not isinstance(sub, ast.Call):
-                continue
-            targets = self._request_read_targets(sub)
-            for t in targets:
-                add(t)
-        return params
-
-    def _request_read_targets(self, call: ast.Call) -> list[str]:
-        """识别一次 request 取值调用里显式给出的 key 名。"""
-        keys: list[str] = []
-        args: list[ast.expr] = list(call.args) + [k.value for k in call.keywords if not k.arg]
-        for a in args:
-            if isinstance(a, ast.Constant) and isinstance(a.value, str):
-                keys.append(a.value)
-            elif isinstance(a, ast.Name):
-                keys.append(a.id)
-        return keys
-
-    def param_name_matches(self, finding_variable: str, params: Iterable[str]) -> bool:
-        """判断某个（污点）变量名是否对应已登记的请求参数。
-
-        :param finding_variable: 待比对变量名（可空）。
-        :param params: 已提取参数名集合。
-        :return: 命中返回 True。
-        """
-        if not finding_variable:
-            return False
-        return finding_variable in set(params)
