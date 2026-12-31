@@ -122,6 +122,35 @@ def _with_canary(value: Any) -> str:
     return s
 
 
+def _sanitize_llm_params(raw: Any, limit: int = 12) -> dict[str, str]:
+    """清洗 LLM 给出的请求参数：过滤伪键/超长键，并保证每个值携带 canary 探针令牌。
+
+    - 拒绝 ``__path__`` 之类双下划线伪键与含 ``:``/换行的键（如 ``cookie:preferences``）；
+    - 占位符变体统一替换；值里仍无 canary 时追加 canary（邮箱类保持格式不动）；
+    - 值截断到 2000 字符、最多 limit 个键。
+    """
+    out: dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in list(raw.items())[:limit]:
+        key = str(k).strip()
+        if not key or len(key) > 64 or key.startswith("__") or ":" in key \
+                or any(c in key for c in "\r\n\"'<>"):
+            continue
+        val = _with_canary(v)[:2000]
+        if _CANARY not in val:
+            low_key = key.lower()
+            if "@" in val or low_key in ("email", "address"):
+                # 邮箱类不破坏格式（可把 local part 换成 canary 保持合法）
+                if "@" in val:
+                    local, _, domain = val.partition("@")
+                    val = f"{_CANARY}@{domain}" if domain else val
+            else:
+                val = val + _CANARY
+        out[key] = val
+    return out
+
+
 def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
     """让 LLM 依据代码上下文决定"哪个参数、什么值"能流到 sink。
 
@@ -144,20 +173,19 @@ def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
         if not code:
             return {}
         system = (
-            "# prompt_v=param.2\n你为 Web 漏洞动态验证设计请求参数。只输出 JSON，结构：\n"
+            "# prompt_v=param.3\n你为 Web 漏洞动态验证设计请求参数。只输出 JSON，结构：\n"
             '{"params": {"<参数名>": "<值或 __CAN__>"}, "files": ["<文件字段名>"]}\n'
-            "规则：把能到达 sink 的输入参数值设为 __CAN__；只需真正相关字段；"
-            "需要上传文件的视图在 files 中给出字段名。不要输出其它文字。")
+            "规则：把能到达 sink 的输入参数值设为 __CAN__（必须保留该占位符）；只需真正相关字段；"
+            "键名用代码里真实读取的参数名，不要输出 __path__/cookie:xx 之类伪键；"
+            "需要上传文件的视图在 files 中给出字段名。载荷模板示例："
+            "SQL=\"__CAN__' OR '1'='1\"，命令=\"__CAN__; id\"，路径=\"../../__CAN__\"，"
+            "SSTI=\"{{7*7}}__CAN__\"，SSRF=\"http://127.0.0.1:1/__CAN__\"。不要输出其它文字。")
         user = (
             f"rule={finding.rule_id}\nsink 行={finding.location.start_line if finding.location else '?'}\n"
             f"候选路由={route_hints}\n"
             f"代码上下文：\n```python\n{code}\n```\n请给出请求参数设计。")
         resp = client.chat_json(system, user)
-        params_raw = resp.get("params") or {}
-        params: dict[str, str] = {}
-        for k, v in list(params_raw.items())[:12]:
-            params[str(k)] = _with_canary(v)
-        return params
+        return _sanitize_llm_params(resp.get("params") or {})
     except Exception as exc:  # noqa: BLE001 - LLM 失败回退 AST 通配
         _LLM_DOWN = True
         logger.warning("LLM 参数规划失败，回退 AST 通配（本轮后续不再调用 LLM）：%s", exc)
@@ -707,8 +735,7 @@ def _run_feedback_loop(candidates: list[Finding], results: list[dict[str, Any]],
                 stats["rounds"] += 1
             analysis = str(resp.get("analysis") or "")[:800]
             raw_next = resp.get("next_params") or {}
-            next_params = ({str(k): _with_canary(v) for k, v in raw_next.items()}
-                           if isinstance(raw_next, dict) else {})
+            next_params = _sanitize_llm_params(raw_next)
             give_up = bool(resp.get("give_up"))
             attempt: dict[str, Any] = {
                 "round": round_no, "analysis": analysis[:400],

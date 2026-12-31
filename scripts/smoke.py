@@ -434,6 +434,14 @@ def check_key_functions() -> list[str]:
     expect(bool(dast_fs) and dast_fs[0].metadata["dynamic"].get("framework") == "flask"
            and dast_fs[0].metadata["dynamic"]["request"]["params"]["q"] == "<m>",
            "DAST XSS Finding 缺少 PoC 所需字段")
+    # LLM 参数清洗：拒绝伪键、自动补 canary、邮箱保留合法格式
+    from modules.dynamic_verification.runner import _CANARY, _sanitize_llm_params
+    sp = _sanitize_llm_params({"search": "' OR 1=1", "__path__": "x", "cookie:a": "y",
+                               "email": "user@example.com", "q": "__CANARY__"})
+    expect("search" in sp and sp["search"].endswith(_CANARY)
+           and "__path__" not in sp and "cookie:a" not in sp
+           and sp["email"] == _CANARY + "@example.com"
+           and sp["q"] == _CANARY, "LLM 参数清洗异常")
 
     # 16) sqlite3 代理打点（C 类型不可赋值 → 包装 connect + 代理 execute）
     from modules.dynamic_verification.import_hook import SinkPatcherFinder

@@ -15,7 +15,7 @@ from models import Finding
 
 logger = logging.getLogger("opensoft_detect.dynamic_verification.feedback")
 
-PROMPT_VERSION: str = "dynfb.1"
+PROMPT_VERSION: str = "dynfb.2"
 
 
 def _system_prompt() -> str:
@@ -26,8 +26,11 @@ def _system_prompt() -> str:
         "- track_a：危险 sink 被调用的次数；track_b：污点标记（canary）到达 sink 的次数。\n"
         "- verdict=retry_poc 表示 track_a>0 但 track_b=0（污点可能被清洗/参数不对/路由不对）。\n"
         "- 或者探针直接报错（见 probe_tail / detail）。\n"
-        "请分析原因并给出下一轮请求参数（参数名 → 值；值用 __CAN__ 表示注入 canary），"
+        "请分析原因并给出下一轮请求参数（参数名 → 值；值里必须包含 __CAN__ 占位符表示注入 canary），"
         "或者判断无法验证（give_up=true）。\n"
+        "参数名必须是代码里真实读取的参数；不要编造 __path__ / cookie:xx 等伪键。\n"
+        "载荷模板（把 __CAN__ 嵌入其中）：SQL=\"__CAN__' OR '1'='1\"，命令=\"__CAN__; id\"，"
+        "路径=\"../../__CAN__\"，SSTI=\"{{7*7}}__CAN__\"，SSRF=\"http://127.0.0.1:1/__CAN__\"。\n"
         '只输出 JSON 对象：{"analysis":"中文分析","next_params":{"k":"v"},"give_up":false,'
         '"fix_hint":"可选：探针报错时说明要改什么"}'
     )
