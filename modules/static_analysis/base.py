@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from abc import ABC, abstractmethod
@@ -18,10 +19,13 @@ from models import Finding, ToolName
 
 
 def resolve_tool_bin(name: str) -> Optional[str]:
-    """定位外部工具可执行文件：显式路径 > PATH > 当前解释器同环境 Scripts 目录。
+    """定位外部工具可执行文件。
 
-    最后一级用于"未激活 venv、直接调用 venv 内 python.exe"的场景：此时 PATH 不含
-    该环境的 Scripts 目录，semgrep/bandit/pip-audit 明明装在同一环境里却找不到。
+    查找顺序：显式路径 > PATH > 当前解释器同环境 Scripts 目录 > VIRTUAL_ENV >
+    项目自带虚拟环境（``rag_env`` / ``.venv`` / ``venv``）。
+
+    后几级用于"未激活 venv / 用了别的解释器"的场景：此时 PATH 不含虚拟环境的
+    Scripts 目录，semgrep/bandit/pip-audit 明明装在本项目 venv 里却找不到。
 
     :param name: 工具名（如 ``semgrep``）或显式路径。
     :return: 可执行文件路径；找不到返回 None。
@@ -35,12 +39,35 @@ def resolve_tool_bin(name: str) -> Optional[str]:
     found = shutil.which(raw)
     if found:
         return found
-    exe_dir = Path(sys.executable).resolve().parent
     cands = [raw] if raw.lower().endswith((".exe", ".bat", ".cmd")) else [raw, raw + ".exe"]
-    for c in cands:
-        cand = exe_dir / c
-        if cand.is_file():
-            return str(cand)
+
+    def _search_env_dir(env_root: Path) -> Optional[str]:
+        for sub in ("Scripts", "bin"):
+            for c in cands:
+                cand = env_root / sub / c
+                if cand.is_file():
+                    return str(cand)
+        return None
+
+    # 1) 当前解释器所在环境
+    hit = _search_env_dir(Path(sys.executable).resolve().parent.parent)
+    if hit:
+        return hit
+    # 2) 显式激活但 PATH 未包含的环境
+    venv = os.environ.get("VIRTUAL_ENV")
+    if venv:
+        hit = _search_env_dir(Path(venv))
+        if hit:
+            return hit
+    # 3) 项目自带虚拟环境（以本仓库根为准；运行环境与开发环境可能不同解释器）
+    try:
+        from config import WORKSPACE_ROOT
+        for env_name in ("rag_env", ".venv", "venv"):
+            hit = _search_env_dir(Path(WORKSPACE_ROOT) / env_name)
+            if hit:
+                return hit
+    except Exception:  # noqa: BLE001
+        pass
     return None
 
 

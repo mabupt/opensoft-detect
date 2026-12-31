@@ -369,6 +369,11 @@ def check_key_functions() -> list[str]:
            "Bandit 解析异常")
     expect(bf[1].metadata.get("finding_kind") == "weakness", "Bandit 弱点分级未标记 B105")
 
+    # 15.5) 外部工具解析：显式路径优先（同环境/项目 venv 回退见 resolve_tool_bin）
+    from modules.static_analysis.base import resolve_tool_bin
+    expect(resolve_tool_bin(sys.executable) == str(Path(sys.executable).resolve()),
+           "resolve_tool_bin 显式路径解析异常")
+
     # 16) sqlite3 代理打点（C 类型不可赋值 → 包装 connect + 代理 execute）
     from modules.dynamic_verification.import_hook import SinkPatcherFinder
     from modules.dynamic_verification.track_a import SinkCallTracker
