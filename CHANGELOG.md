@@ -103,6 +103,10 @@
 - **LLM 参数规划覆盖 Flask**：动态阶段对 Flask 候选同样调用 `poc_writer` 角色规划请求参数
   （JSON/表单/query 合并，仍只影响参数，confirmed 只看动态证据）；`eval_realvuln_batch.py` 新增
   `--scope core` 子集评测（只评闭环主攻类别）。
+- **LLM 研判降噪/提速（真实项目实战）**：审计提示/weakness（B404/B603/B607/B403/B413/B101/B110/B112/B615、
+  Semgrep except-pass 等，凭据类除外）确定性降为低置信待动态复核，不送 triage 也不进 Agent 目标；
+  prompt v2.0 明确协议要求 SHA-1/固定官方 URL/本地 CLI endpoint/shell=False 内部 argv 为 FP。
+  Agent-Reach 921s→35s、high_suspicious 8→5；watermarks-remover 1699s→107s、high_suspicious 3→2。
 - **动态 confirmed 扩类与基线收口**：Flask 手写 session 注入、Flask DAST 认证/包加载、
   `lxml.etree` 等子模块承载打点、预过滤 tokenize 修复、prompt v1.9 XXE、`OPENSOFT_DYNAMIC_LLM_PARAMS=0`；
   RealVuln 统一基线脚本 `scripts/run_baseline.py`（10 项目、双口径 + core、逐条 PoC 复验）；

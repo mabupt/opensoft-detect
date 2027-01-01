@@ -89,8 +89,8 @@ def run(enriched_path: Path, config: Config) -> Path:
             logger.warning("triage 记忆不可用（忽略）：%s", exc)
 
     routing: dict[str, int] = {"dependency_factual": 0, "policy_decidable": 0,
-                               "llm": 0, "memory_hit": 0, "escalated": 0, "no_key": 0,
-                               "endpoint_down": 0}
+                               "audit_hint": 0, "llm": 0, "memory_hit": 0,
+                               "escalated": 0, "no_key": 0, "endpoint_down": 0}
     escalation_model: str = os.environ.get("OPENSOFT_LLM_ESCALATION_MODEL", "").strip()
     verified: list[Finding] = kept
 
@@ -103,6 +103,14 @@ def run(enriched_path: Path, config: Config) -> Path:
             finding.confidence = ConfidenceLevel.HIGH
             finding.metadata.setdefault("llm", {})["skipped"] = "dependency-factual"
             routing["dependency_factual"] += 1
+            continue
+        # 路由1.5：审计提示/弱点类（weakness）确定性降为低置信待动态复核，不送 LLM
+        # （真实项目上 B404/B603/B324/except-pass 等大量审计提示会拖慢 LLM 且易被判 TP）
+        if _audit_hint_no_llm(finding):
+            finding.status = VulnerabilityStatus.UNVERIFIED
+            finding.confidence = ConfidenceLevel.LOW
+            finding.metadata.setdefault("llm", {})["skipped"] = "audit-hint-weakness"
+            routing["audit_hint"] += 1
             continue
         # 路由2：规则明确类（弱哈希等）——策略可判，跳过 LLM（省调用，结论稳定）
         if _policy_decidable(finding):
@@ -336,6 +344,10 @@ def _select_investigation_targets(findings: list[Finding], max_n: int) -> list[F
     for idx, f in enumerate(findings):
         if f.tool == ToolName.PIP_AUDIT:
             continue
+        if str(f.metadata.get("finding_kind") or "") == "weakness":
+            continue
+        if (f.metadata.get("llm") or {}).get("skipped") == "audit-hint-weakness":
+            continue
         if f.status == VulnerabilityStatus.UNVERIFIED:
             scored.append((0, idx, f))
         elif f.status == VulnerabilityStatus.TRUE_POSITIVE and f.confidence in (
@@ -477,6 +489,15 @@ def _run_agent_stage(findings: list[Finding], config: Config, kb: Optional[Vulne
         stats["token_budget"] = get_budget().stats()
     except Exception:  # noqa: BLE001
         pass
+
+
+def _audit_hint_no_llm(finding: Finding) -> bool:
+    """审计提示/弱点类（weakness）跳过 LLM；凭据类除外（仍走研判/复核策略）。"""
+    if str(finding.metadata.get("finding_kind") or "") != "weakness":
+        return False
+    if _is_credential_like(finding):
+        return False
+    return True
 
 
 def _policy_decidable(finding: Finding) -> bool:
