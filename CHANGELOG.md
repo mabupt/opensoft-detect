@@ -58,6 +58,11 @@
   `attempted relative import with no known parent package`；覆盖 `src/pdfctx/api.py`、
   `backend/main.py` 等真实工程布局），支持零参应用工厂、TestClient 使用 `base_url=http://localhost`
   以通过 Host 白名单；进入 lifespan（startup 建表等），启动失败归类 `env_incompatible` 而非误判无漏洞。
+- **FastAPI 探针表单/路径参数/依赖**：POST 等非 GET 端点先发 JSON，返回 422 时回退 `application/x-www-form-urlencoded`
+  表单（修复 `Form(...)` 端点如登录/probe 无法驱动，PoC 记录 `kind=form` 并可单请求复验）；路径参数注入 canary
+  （int/float/uuid 保持合法值）；通用参数补充 `base_url/api_key/model` 等并保证 URL 类参数带 `http://` 前缀；
+  运行依赖补 `jinja2`（`verify_poc.py` 同步）；`_provision_install.py` 安装 pyproject 非 dev/test 的
+  optional-dependencies。包导入失败时不再被 spec 回退错误掩盖。
 - **Django 探针只读工作目录**：`/workspace` 只读导致 `views.py` 写 `app.log` 报
   `Read-only file system`，所有具体页面 500（confirmed 28 → 1）；探针 `os.chdir(_ROOT)` 到可写副本根后恢复。
 - **探针写坏被测源码**：沙箱始终使用被测工程副本挂载（仓库内 `/workspace`、仓库外 `/target`）。

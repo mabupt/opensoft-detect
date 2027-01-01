@@ -88,7 +88,7 @@ def _verify_dast(poc_path: Path, poc: dict[str, Any], timeout: int = 180) -> dic
         run_timeout = max(timeout, 300)
     elif kind == "fastapi":
         script = driver.build_fastapi_dast(entry, ws, replay=replay)
-        pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
+        pip = ["fastapi", "httpx", "email-validator", "python-multipart", "jinja2"]
         run_timeout = max(timeout, 180)
         for dep in _app_requires(target):
             if dep.lower() not in {p.lower() for p in pip}:
@@ -189,7 +189,7 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
         script = driver.build_fastapi_probe(finding, ws, entry, params=params,
                                             replay=replay)
         replay_used = True
-        pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
+        pip = ["fastapi", "httpx", "email-validator", "python-multipart", "jinja2"]
         run_timeout = max(timeout, 180)
         for dep in _app_requires(target):
             if dep.lower() not in {p.lower() for p in pip}:

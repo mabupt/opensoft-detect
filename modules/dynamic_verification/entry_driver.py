@@ -1140,7 +1140,7 @@ ta, tb, pc = SinkCallTracker(), TaintChecker(), PolicyChecker()
 tb.add_canary("__OSD_CANARY_7f3a__")
 SinkPatcherFinder(ta, tb, policy=pc).install()
 
-_mod = None
+_mod = None; _pkg_tried = False; _IMPORT_ERR = ""
 _MAPPED_PATH = @@APPFILE@@
 try:
     _rel = os.path.relpath(_MAPPED_PATH, _ROOT).replace("\\", "/")
@@ -1155,9 +1155,12 @@ try:
         if _ok:
             _stem = _parts[-1][:-3]
             _modname = ".".join(_parts[:-1] + ([] if _stem == "__init__" else [_stem]))
+            _pkg_tried = True
             _mod = importlib.import_module(_modname)
 except Exception as _e:
     _mod = None; _IMPORT_ERR = str(_e)[:400]
+if _mod is None and _pkg_tried:
+    print(json.dumps({"error": "import_failed", "detail": _IMPORT_ERR})); sys.exit(0)
 if _mod is None:
     _spec = importlib.util.spec_from_file_location("_probe_app", _MAPPED_PATH)
     _mod = importlib.util.module_from_spec(_spec)
@@ -1248,7 +1251,11 @@ _bag = {"q": _CAN, "name": _CAN, "cmd": _CAN, "url": _CAN, "id": "1",
         "username": _CAN, "password": _CAN, "search": _CAN, "query": _CAN,
         "input": _CAN, "file": _CAN, "filename": _CAN, "path": _CAN,
         "template": _CAN, "code": _CAN, "address": _CAN, "email": _CAN,
-        "contact": _CAN}
+        "contact": _CAN, "base_url": "http://127.0.0.1:1/" + _CAN, "api_key": _CAN,
+        "model": _CAN, "endpoint": "http://127.0.0.1:1/" + _CAN, "host": _CAN,
+        "domain": _CAN, "key": _CAN}
+for _uk in ("url", "base_url", "endpoint", "callback_url", "webhook", "target_url"):
+    _bag.setdefault(_uk, "http://127.0.0.1:1/" + _CAN)
 _bag.update({str(k): str(v) for k, v in (JSON_BODY or {}).items()})
 _bag.update(PARAMS or {})
 out = {"track_a": 0, "track_b": 0, "policy": 0, "policy_samples": [],
@@ -1258,15 +1265,19 @@ if REPLAY:
     _p = str(_r.get("route") or "/")
     _m = str(_r.get("method") or "GET").upper()
     _params = dict(_r.get("params") or {})
+    _kind = str(_r.get("kind") or "").lower()
     ta.current_route = {"route": _p, "method": _m}
     tb.current_route = ta.current_route
     pc.current_route = ta.current_route
     try:
-        _client.request(_m, _p, params=_params if _m == "GET" else None,
-                        json=None if _m == "GET" else _params)
+        if _m == "GET":
+            _client.request(_m, _p, params=_params); _kind = "query"
+        elif _kind == "form":
+            _client.request(_m, _p, data=_params)
+        else:
+            _client.request(_m, _p, json=_params); _kind = "json"
         out["routes_tried"] = 1
-        _REQS.append({"route": _p, "method": _m,
-                      "kind": "query" if _m == "GET" else "json", "params": _params})
+        _REQS.append({"route": _p, "method": _m, "kind": _kind, "params": _params})
     except Exception:
         pass
     _routes = []
@@ -1279,20 +1290,33 @@ for _r in _routes:
     _path = getattr(_r, "path", "")
     if not _methods or not _path:
         continue
-    for _conv in list(getattr(_r, "param_convertors", {}) or {}):
-        _path = _path.replace("{" + _conv + "}", "x")
+    _convs = getattr(_r, "param_convertors", {}) or {}
+    for _conv in list(_convs):
+        _cname = type(_convs.get(_conv)).__name__.lower()
+        if "int" in _cname or "float" in _cname:
+            _pv = "1"
+        elif "uuid" in _cname:
+            _pv = "00000000-0000-0000-0000-000000000000"
+        else:
+            _pv = _CAN
+        _path = _path.replace("{" + _conv + "}", _pv)
     for _m in [m for m in _methods if m in ("GET", "POST", "PUT", "DELETE", "PATCH")]:
         ta.current_route = {"route": _path, "method": _m}
         tb.current_route = ta.current_route
         pc.current_route = ta.current_route
         try:
+            _rq_kind = "query"
             if _m == "GET":
                 _client.request(_m, _path, params=_bag)
             else:
-                _client.request(_m, _path, json=_bag)
+                _rq_kind = "json"
+                _resp = _client.request(_m, _path, json=_bag)
+                if _resp.status_code == 422:   # Form(...) 端点：回退表单编码
+                    _resp2 = _client.request(_m, _path, data=_bag)
+                    if _resp2.status_code != 422:
+                        _rq_kind = "form"
             out["routes_tried"] += 1
-            _REQS.append({"route": _path, "method": _m,
-                          "kind": "query" if _m == "GET" else "json",
+            _REQS.append({"route": _path, "method": _m, "kind": _rq_kind,
                           "params": {str(_k): str(_v) for _k, _v in _bag.items()}})
         except Exception:
             pass
@@ -1322,7 +1346,7 @@ if os.path.isdir(_ROOT):
 from fastapi.testclient import TestClient   # 先导入真实框架，再装缺包桩
 from modules.dynamic_verification.stubs import install_stub_finder
 install_stub_finder()
-_mod = None
+_mod = None; _pkg_tried = False; _IMPORT_ERR = ""
 _MAPPED_PATH = @@APPFILE@@
 try:
     _rel = os.path.relpath(_MAPPED_PATH, _ROOT).replace("\\", "/")
@@ -1337,9 +1361,13 @@ try:
         if _ok:
             _stem = _parts[-1][:-3]
             _modname = ".".join(_parts[:-1] + ([] if _stem == "__init__" else [_stem]))
+            _pkg_tried = True
             _mod = importlib.import_module(_modname)
-except Exception:
-    _mod = None
+except Exception as _e:
+    _mod = None; _IMPORT_ERR = str(_e)[:400]
+if _mod is None and _pkg_tried:
+    print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": [],
+                      "routes_tried": 0, "error": "import_failed", "detail": _IMPORT_ERR})); sys.exit(0)
 if _mod is None:
     _spec = importlib.util.spec_from_file_location("_probe_app", _MAPPED_PATH)
     _mod = importlib.util.module_from_spec(_spec); sys.modules["_probe_app"] = _mod

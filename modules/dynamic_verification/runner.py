@@ -493,7 +493,7 @@ def _handle_one(finding: Finding,
         script = driver.build_fastapi_probe(
             finding, config.paths.workspace_root, entry,
             params=(pre_params if pre_params is not None else _llm_request_params(finding, config)))
-        pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
+        pip = ["fastapi", "httpx", "email-validator", "python-multipart", "jinja2"]
         # 目标若是 PyPI 已打包应用，从 dist-info/METADATA 补其自身依赖
         for dep in _app_requires(Path(entry.get("root") or config.target)):
             if dep.lower() not in {p.lower() for p in pip}:
@@ -888,7 +888,7 @@ def _run_route_scan(manifest: dict[str, Any], config: Config,
         run_timeout = 120
     elif kind == "fastapi":
         script = driver.build_fastapi_probe(dummy, config.paths.workspace_root, entry, params={})
-        pip = ["fastapi", "httpx", "email-validator", "python-multipart"]
+        pip = ["fastapi", "httpx", "email-validator", "python-multipart", "jinja2"]
         run_timeout = 300
     else:
         script = driver.build_django_http_probe(dummy, config.paths.workspace_root, entry,

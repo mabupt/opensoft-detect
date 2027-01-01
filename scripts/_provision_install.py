@@ -65,7 +65,9 @@ def _deps_from_pyproject(py: Path) -> list[str]:
     proj = data.get("project") or {}
     for d in proj.get("dependencies") or []:
         out.append(str(d))
-    for grp in (proj.get("optional-dependencies") or {}).values():
+    for name, grp in (proj.get("optional-dependencies") or {}).items():
+        if str(name).lower() in ("dev", "test", "tests", "lint", "docs", "doc"):
+            continue
         out.extend(str(d) for d in (grp or []))
     poetry = ((data.get("tool") or {}).get("poetry") or {})
     for name, spec in (poetry.get("dependencies") or {}).items():
