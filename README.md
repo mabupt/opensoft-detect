@@ -40,6 +40,10 @@ JSON/HTML 报告（四级置信度、CWE-ATT&CK 关联、修复 Diff）。
 代码注入、XXE、命令注入；**强项是这类可运行时证据闭环的漏洞**；业务逻辑 / 授权 / IDOR /
 CSRF / 存储型 XSS / 敏感信息等属于架构边界，不靠窄规则硬凑。
 
+> 注：`std3` 基线采集于 2026-12-31；此后新增了大工程预算与动态候选过滤（`weakness`/`weak_hash`
+> 不再进入运行时探针候选、动态独立发现不再产出 `weak_hash`），当前版本重跑数字可能略有差异，
+> 可用 `python scripts/run_baseline.py --work-dir output/vuln_bench/std4` 复现。
+
 2026 真实开源 Web 项目实战（FastAPI，非靶场）：RVG（4.4k★）`py/weak-sensitive-data-hashing`
 动态 confirmed（`weak_hash`：POST `/api/subs` 的 password 经 `hash_password` 直达 SHA-256，
 `track_b>0`），`verify_poc.py` 单请求复验通过；Veridrop（870★，AI API 中转站真伪检测）
@@ -92,6 +96,8 @@ main.py  ── 主控流程（CLI 解析 + 流水线调度）
 | `spark` | 讯飞星火 MaaS `https://maas-api.cn-huabei-1.xf-yun.com/v2` | `spark-x2.6-1.7b` | 免费；推理型模型（reasoning 占 token，建议 max_tokens ≥ 4096） |
 | `tokenhub-glm-5.4` | 腾讯云 TokenHub `https://tokenhub.tencentmaas.com/v1` | `glm-5.4` | 付费，效果最好（推理模型，建议 timeout≥120） |
 | `tokenhub-minimax-m3` | 腾讯云 TokenHub `https://tokenhub.tencentmaas.com/v1` | `minimax-m3` | 需在 TokenHub 控制台开通对应服务 |
+| `tokenhub-hy4-flash` / `tokenhub-deepseek-flash` | 腾讯云 TokenHub `https://tokenhub.tencentmaas.com/v1` | `hy4-flash` / `deepseek/deepseek-flash` | 快速；`deepseek-flash` 适合大项目 triage/参数规划 |
+| `tokenhub-kimi-k2.7-code` / `-highspeed` / `tokenhub-kimi-k2.6` | 腾讯云 TokenHub `https://tokenhub.tencentmaas.com/v1` | `kimi-k2.7-code` 等 | Kimi 需 `temperature=1`（客户端自动兼容）；长 prompt 慎用 highspeed |
 
 ```bash
 # .env 示例（密钥只放在本机 .env，不要写进代码或提交）
@@ -109,6 +115,12 @@ export OPENSOFT_LLM_API_BASE=https://api.example.com/v1
 export OPENSOFT_LLM_MODEL=<model-name>
 export OPENSOFT_LLM_API_KEY=<your-key>      # 也兼容 ANTHROPIC_API_KEY / OPENAI_API_KEY
 ```
+
+**大工程成本控制（可选环境变量）**：`OPENSOFT_ENRICH_RAG_MAX`（向量检索预算，默认 120）、
+`OPENSOFT_LLM_TRIAGE_MAX`（LLM 研判上限，默认 120；超出保持 unverified 低置信）、
+`OPENSOFT_DYNAMIC_MAX_CANDIDATES`（动态候选上限，默认 60）、`OPENSOFT_PIP_AUDIT_TIMEOUT`
+（pip-audit 超时回退 OSV，默认 90s）、`OPENSOFT_PROVISION_TIMEOUT`（依赖镜像构建超时，默认 120s）。
+大工程全流程实测可自动跑完（见下方 2026 真实项目实战），耗时与 LLM 配额取决于 triage 上限。
 
 ## 安装
 

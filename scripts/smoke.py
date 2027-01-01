@@ -646,6 +646,89 @@ def check_key_functions() -> list[str]:
     finally:
         pf.uninstall()
 
+    # 17) 大工程成本控制 + 探针通用能力（FastAPI 表单/HTTP Client 打点/动态候选过滤）
+    from modules.dynamic_verification.import_hook import (CARRIER_SINKS,
+                                                           _is_foreign_client_call)
+    expect(all(k in CARRIER_SINKS for k in (
+        "httpx.AsyncClient", "httpx.Client", "requests.Session", "aiohttp.ClientSession")),
+        "缺少 HTTP Client/Session 实例方法 SSRF 打点")
+    _tc_cls = type("TestClient", (), {}); _tc_cls.__module__ = "starlette.testclient"
+    _hc_cls = type("AsyncClient", (), {}); _hc_cls.__module__ = "httpx"
+    expect(_is_foreign_client_call("request", (_tc_cls(), "/x")) is True
+           and _is_foreign_client_call("request", (_hc_cls(), "/x")) is False
+           and _is_foreign_client_call("request", ("https://x",)) is False,
+           "TestClient 等外部 HTTP 客户端过滤异常")
+
+    from modules.dynamic_verification.entry_driver import EntryDriver
+    _loc = Location(file_path=str(ROOT / "main.py"), start_line=1, end_line=1)
+    _dummy = Finding(id="smoke-probe", tool=ToolName.CODEQL, rule_id="r", message="m",
+                     file_path=str(ROOT / "main.py"), severity=Severity.HIGH,
+                     location=_loc, metadata={})
+    _fast = EntryDriver().build_fastapi_probe(
+        _dummy, ROOT, {"kind": "fastapi", "root": str(ROOT),
+                       "app_file": str(ROOT / "main.py")})
+    try:
+        compile(_fast, "smoke_fastapi_probe.py", "exec")
+        _fast_ok = True
+    except SyntaxError:
+        _fast_ok = False
+    expect(_fast_ok and 'base_url="http://localhost"' in _fast
+           and '_rq_kind = "form"' in _fast and "http://127.0.0.1:1/" in _fast
+           and '_client.__enter__()' in _fast, "FastAPI 探针表单/URL/lifespan 模板异常")
+    _flask = EntryDriver().build_probe_script(
+        _dummy, ROOT, ROOT, app_file=str(ROOT / "main.py"))
+    try:
+        compile(_flask, "smoke_flask_probe.py", "exec")
+        _flask_ok = True
+    except SyntaxError:
+        _flask_ok = False
+    expect(_flask_ok and "_JSON_DEFAULT" in _flask
+           and '_do_call(_m, _path, "json", _jbd, _hdrs)' in _flask,
+           "Flask 探针 JSON 回退模板异常")
+
+    from modules.dynamic_verification.runner import select_candidates
+    _mkf = lambda _id, _cat, _kw=None: Finding(  # noqa: E731
+        id=_id, tool=ToolName.CODEQL, rule_id="r", message="m", file_path="a.py",
+        location=Location(file_path="a.py", start_line=1, end_line=1),
+        severity=Severity.HIGH, category=_cat, metadata=_kw or {})
+    _cand = select_candidates([
+        _mkf("cmd", "cmd_injection"), _mkf("log", "log_injection"),
+        _mkf("weak", "cmd_injection", {"finding_kind": "weakness"}),
+        _mkf("ssrf", "ssrf")])
+    _cand_ids = {f.id for f in _cand}
+    expect(_cand_ids == {"cmd", "ssrf"}, f"动态候选过滤异常：{sorted(_cand_ids)}")
+
+    from modules.dynamic_verification.evidence import (_DYNAMIC_SINK_CWE,
+                                                       dynamic_findings_from_evidence)
+    expect("weak_hash" not in _DYNAMIC_SINK_CWE, "动态独立发现不应产出 weak_hash")
+    _ev = {"file": "/workspace/test_smoke_dynamic.py", "line": 10, "sink": "Popen",
+           "route": "/a", "method": "POST", "hits": 1, "tainted": 1,
+           "policy": 0, "frames": []}
+    _cfg = Config(target=ROOT)
+    _newdyn = dynamic_findings_from_evidence([_ev, {**_ev, "route": "/b"}], [], _cfg)
+    expect(len(_newdyn) == 1 and _newdyn[0].rule_id == "dynamic/cmd_injection",
+           f"动态独立发现按 (file,line,cat) 去重异常：{len(_newdyn)}")
+
+    import argparse
+    import os
+    _old_env = os.environ.get("OPENSOFT_PROVISION_TIMEOUT")
+    os.environ["OPENSOFT_PROVISION_TIMEOUT"] = "77"
+    try:
+        from config import ConfigLoader
+        _args = argparse.Namespace(
+            target=str(ROOT), fix_suggest=False, skip_dynamic=False, skip_llm=False,
+            attempt_dynamic=True, no_dast=False, include_excluded=False,
+            scan_dirs=None, log_level="INFO")
+        _cfg_env = ConfigLoader.load_from_args(_args)
+    finally:
+        if _old_env is None:
+            os.environ.pop("OPENSOFT_PROVISION_TIMEOUT", None)
+        else:
+            os.environ["OPENSOFT_PROVISION_TIMEOUT"] = _old_env
+    expect(_cfg_env.dynamic_provision_timeout == 77
+           and Config().dynamic_provision_timeout == 120,
+           "供给超时环境变量/默认值异常")
+
     print(f"[smoke] 关键函数断言：{total - len(failures)}/{total} 通过")
     return failures
 

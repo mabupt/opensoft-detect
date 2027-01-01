@@ -97,6 +97,14 @@ export OPENSOFT_LLM_MODEL=<model-name>
 export OPENAI_API_KEY=<your-key>                           # never commit or write to artifacts
 ```
 
+Cost controls for large projects (optional): `OPENSOFT_ENRICH_RAG_MAX` (vector retrieval budget,
+default 120), `OPENSOFT_LLM_TRIAGE_MAX` (LLM triage cap, default 120; overflow stays unverified/low),
+`OPENSOFT_DYNAMIC_MAX_CANDIDATES` (dynamic probe candidate cap, default 60),
+`OPENSOFT_PIP_AUDIT_TIMEOUT` (fallback to OSV after timeout, default 90s),
+`OPENSOFT_PROVISION_TIMEOUT` (dependency image build timeout, default 120s).
+TokenHub presets also include `tokenhub-hy4-flash`, `tokenhub-deepseek-flash`, `tokenhub-kimi-k2.7-code`,
+`tokenhub-kimi-k2.7-code-highspeed`, `tokenhub-kimi-k2.6` (Kimi needs temperature=1, auto-handled).
+
 ## Quick start
 
 ```bash
