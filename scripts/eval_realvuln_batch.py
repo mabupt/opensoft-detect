@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.eval_realvuln import evaluate  # noqa: E402
+from scripts.eval_realvuln import CORE_CLASSES, evaluate  # noqa: E402
 
 
 def main() -> int:
@@ -37,12 +37,16 @@ def main() -> int:
     ap.add_argument("--repo-dir", default="test/real_vuln_bench")
     ap.add_argument("--work-dir", default="output/vuln_bench")
     ap.add_argument("--json", default="", help="把结果写入该 JSON 文件")
+    ap.add_argument("--scope", choices=["all", "core"], default="all",
+                    help="core=只评闭环主攻类别（注入/反序列化/SSTI/弱加密/XSS）")
     args = ap.parse_args()
 
     gt_dir = ROOT / args.gt_dir
     repo_dir = ROOT / args.repo_dir
     work_dir = ROOT / args.work_dir
     reports: dict[str, dict] = {}
+    _classes = sorted(CORE_CLASSES) if args.scope == "core" else None
+    _suffix = "/core" if _classes else ""
     header = f"{'repo':<38} {'stage':<9} {'find':>4} {'TP':>3} {'FN':>3} {'FP':>3} {'trap':>4} {'P':>5} {'R':>5} {'F3':>5}"
     print(header)
     print("-" * len(header))
@@ -63,7 +67,7 @@ def main() -> int:
             if not path.is_file():
                 continue
             raw = json.loads(path.read_text(encoding="utf-8"))
-            res = evaluate(gt, root, raw)
+            res = evaluate(gt, root, raw, classes=_classes)
             items = raw.get("findings", raw) if isinstance(raw, dict) else raw
             if stage == "dynamic":
                 dyn_only = [f for f in items
@@ -73,9 +77,10 @@ def main() -> int:
                     if (f.get("metadata") or {}).get("dynamic", {}).get("verdict") == "confirmed"
                     or str(f.get("status")) == "dynamic_confirmed")
                 res["dynamic_only_total"] = len(dyn_only)
-                res["dynamic_only_tp"] = evaluate(gt, root, dyn_only)["tp"] if dyn_only else 0
+                res["dynamic_only_tp"] = evaluate(gt, root, dyn_only, classes=_classes)["tp"] if dyn_only else 0
             reports[repo][stage] = res
-            print(f"{repo:<38} {stage:<9} {res['findings_total']:>4} {res['tp']:>3} "
+            _slabel = (stage + _suffix)[:12]
+            print(f"{repo:<38} {_slabel:<12} {res['findings_total']:>4} {res['tp']:>3} "
                   f"{res['fn']:>3} {res['fp']:>3} {res['fp_trap']:>4} "
                   f"{res['precision']:>5.3f} {res['recall']:>5.3f} {res['f3_score']:>5.1f}")
             if stage == "dynamic" and (res.get("dynamic_confirmed") or res.get("dynamic_only_total")):

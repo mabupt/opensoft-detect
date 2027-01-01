@@ -290,7 +290,7 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
                 entry = {"kind": "unsupported"}
             params: dict[str, str] = {}
             kind: str = str(entry.get("kind", ""))
-            if kind == "fastapi" or (kind == "django" and http_mode):
+            if kind in ("fastapi", "flask") or (kind == "django" and http_mode):
                 params = _llm_request_params(f, config)
             return f.id, entry, params
 
@@ -497,9 +497,11 @@ def _handle_one(finding: Finding,
                 pip.append(dep)
         timeout = 300
     elif kind == "flask":
-        script = driver.build_probe_script(finding, config.paths.workspace_root,
-                                           config.target, app_file=entry.get("app_file"),
-                                           params=(pre_params or {}))
+        script = driver.build_probe_script(
+            finding, config.paths.workspace_root, config.target,
+            app_file=entry.get("app_file"),
+            params=(pre_params if pre_params is not None
+                    else _llm_request_params(finding, config)))
         pip: list[str] = ["flask"]
         timeout: int = 120
     elif http_mode:

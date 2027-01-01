@@ -77,6 +77,9 @@
 - **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
   自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
   Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
+- **LLM 参数规划覆盖 Flask**：动态阶段对 Flask 候选同样调用 `poc_writer` 角色规划请求参数
+  （JSON/表单/query 合并，仍只影响参数，confirmed 只看动态证据）；`eval_realvuln_batch.py` 新增
+  `--scope core` 子集评测（只评闭环主攻类别）。
 - **模板 XSS（Jinja/Django `| safe`）**：新增 Semgrep generic 规则 `template.unsafe-safe-filter`
   （CWE-79）；SemgrepRunner 自动附加扫描 `.html/.jinja/.j2` 等模板文件（Python 引擎默认不扫模板）。
   threatbyte 全链路：最终报告 TP 4→7 / FN 22→19 / FP 5 不变，F3 16.5→28.5；core 子集 TP 3→6 /
