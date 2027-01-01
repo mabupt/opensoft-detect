@@ -1,0 +1,83 @@
+name: Bug report
+description: 报告一个可复现的缺陷
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请尽量给出**可复现**的信息，否则很难定位。
+        安全漏洞请勿在此提交，见 [SECURITY.md](../blob/main/SECURITY.md)。
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 现象
+      description: 发生了什么？期望是什么？实际是什么？
+      placeholder: |
+        期望：动态验证应确认该 SQL 注入
+        实际：finding 停留在 possible，未生成 PoC
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 精确到命令和参数。最好能附最小目标工程或公开仓库地址。
+      placeholder: |
+        python main.py --target /path/to/project --attempt-dynamic
+    validations:
+      required: true
+
+  - type: textarea
+    id: artifacts
+    attributes:
+      label: 相关产物
+      description: |
+        从 `output/` 中挑相关文件片段贴出（无需整份）：
+        `file_manifest.json` / `findings.json` / `dynamic_findings.json` / `final_report.json`
+        以及对应 `output/pocs/*.json`（若已生成）。
+      render: json
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / commit
+      description: 输出 `git rev-parse --short HEAD` 的结果
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engines
+    attributes:
+      label: 已安装的引擎
+      description: 未安装的引擎会自动降级，但会影响问题定位
+      multiple: true
+      options:
+        - Semgrep
+        - CodeQL（已放置离线 bundle）
+        - Bandit
+        - pip-audit
+        - Docker（动态验证）
+        - LLM（已配置 API）
+        - Qdrant（RAG 检索）
+
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      placeholder: Windows 11 / Python 3.11 / Docker Desktop 4.x
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已搜索过现有 issue，未发现重复
+          required: true
+        - label: 该问题不涉及未修复的安全漏洞（如涉及，改走 SECURITY.md）
+          required: true

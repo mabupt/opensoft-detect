@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/mabupt/opensoft-detect/blob/main/SECURITY.md
+    about: 请勿通过公开 issue 报告安全漏洞，走私下反馈渠道。
+  - name: 使用文档
+    url: https://github.com/mabupt/opensoft-detect#readme
+    about: 先看 README 的快速开始与降级说明，能解决大部分配置问题。
