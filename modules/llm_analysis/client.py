@@ -202,11 +202,19 @@ class LLMClient:
                     "Content-Type": "application/json"}
         resp = requests.post(url, json=body, headers=_headers,
                              timeout=self.cfg.request_timeout)
-        if resp.status_code == 400 and effort:
-            # 个别网关不认 reasoning_effort → 去掉再试一次
-            body.pop("reasoning_effort", None)
-            resp = requests.post(url, json=body, headers=_headers,
-                                 timeout=self.cfg.request_timeout)
+        if resp.status_code == 400:
+            low = resp.text.lower()
+            if "temperature" in low and ("only 1" in low or "temperature is invalid" in low):
+                # Kimi 等模型只允许 temperature=1 → 按网关要求重试一次
+                body["temperature"] = 1
+                body.pop("reasoning_effort", None)
+                resp = requests.post(url, json=body, headers=_headers,
+                                     timeout=self.cfg.request_timeout)
+            elif effort:
+                # 个别网关不认 reasoning_effort → 去掉再试一次
+                body.pop("reasoning_effort", None)
+                resp = requests.post(url, json=body, headers=_headers,
+                                     timeout=self.cfg.request_timeout)
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
         data = resp.json()

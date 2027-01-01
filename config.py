@@ -190,6 +190,36 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
         "model": "glm-5-4-261123",
         "key_env": "OPENSOFT_KEY_ARK",
     },
+    "tokenhub-hy4-flash": {
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "hy4-flash",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-deepseek-flash": {
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "deepseek/deepseek-flash",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-kimi-k2.7-code": {
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "kimi-k2.7-code",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-kimi-k2.7-code-highspeed": {
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "kimi-k2.7-code-highspeed",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
+    "tokenhub-kimi-k2.6": {
+        "provider": "openai",
+        "api_base": "https://tokenhub.tencentmaas.com/v1",
+        "model": "kimi-k2.6",
+        "key_env": "OPENSOFT_KEY_TOKENHUB",
+    },
 }
 
 
