@@ -18,6 +18,28 @@ JSON/HTML 报告（四级置信度、CWE-ATT&CK 关联、修复 Diff）。
 > retry_poc 3 / not_reproduced 34。动态结论只认可归因到具体 Finding 的污点/策略证据，
 > 并输出可独立复验的单请求 PoC。
 
+### RealVuln 10 项目统一基线（`output/vuln_bench/std3/`）
+
+评测口径：**final**（LLM/动态排除项不计预测）/ **raw**（含排除项）/ **core**（仅闭环主攻类别，
+同时过滤 GT 与预测）；PoC 复验 = 对每条动态 confirmed 用 `verify_poc.py` 单请求重放。
+
+| 项目 | final TP/FN/FP | final F3 | core TP/FN/FP | core F3 | 动态 confirmed | PoC 复验 |
+|---|---:|---:|---|---:|---|---:|
+| dvblab | 8/14/7 | 37.6 | 7/0/0 | 100.0 | 5 | 5/5 |
+| threatbyte | 7/19/6 | 28.3 | 6/1/4 | 82.2 | 4 | 4/4 |
+| pythonssti | 1/1/0 | 52.6 | 1/1/0 | 52.6 | 1 | 1/1 |
+| python-insecure-app | 2/6/0 | 27.0 | 1/3/0 | 27.0 | 1 | 1/1 |
+| extremely-vulnerable-flask-app | 6/26/4 | 20.1 | 5/5/4 | 50.5 | 6 | 6/6 |
+| damn-vulnerable-flask-application | 4/7/5 | 37.0 | 3/2/3 | 58.8 | 5 | 5/5 |
+| intentionally-vulnerable-python-application | 6/1/3 | 83.3 | 4/0/3 | 93.0 | 2 | 2/2 |
+| vampi | 3/12/5 | 21.0 | 1/0/0 | 100.0 | 0 | 0/0 |
+| dsvpwa | 9/23/3 | 30.0 | 7/5/3 | 59.3 | 0 | 0/0 |
+| vulpy | 20/37/31 | 35.5 | 12/3/4 | 79.5 | 2 | 2/2 |
+
+动态 confirmed 已覆盖 9 类：SQLi、SSTI、反序列化（pickle/YAML）、SSRF、路径遍历、反射型 XSS、
+代码注入、XXE、命令注入；**强项是这类可运行时证据闭环的漏洞**；业务逻辑 / 授权 / IDOR /
+CSRF / 存储型 XSS / 敏感信息等属于架构边界，不靠窄规则硬凑。
+
 ## 系统架构（6 大模块）
 
 ```
@@ -105,6 +127,8 @@ python scripts/verify_poc.py output/pocs/<hash>.json
 python scripts/eval_securityeval.py --findings output/findings.json --root <SecurityEval 目录>
 python scripts/eval_realvuln.py --gt <ground-truth.json> --root <项目路径> --findings output/findings.json
 python scripts/eval_realvuln_batch.py   # RealVuln 多项目 static / verified / dynamic 对比
+python scripts/run_baseline.py --work-dir output/vuln_bench/std3   # 统一基线（10 项目 + PoC 复验）
+python scripts/eval_realvuln.py --gt <gt.json> --root <p> --findings <f.json> --scope core  # core 子集口径
 
 # 其它常用开关
 --fix-suggest              为动态确认的漏洞生成修复 Diff（LLM，带事实校验）

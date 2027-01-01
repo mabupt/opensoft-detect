@@ -1070,7 +1070,8 @@ def _dast_xss_findings(hits: list[dict[str, Any]], target: Path,
             "route": route, "method": method, "framework": fw,
             "entry": entry or {},
             "request": {"route": route, "method": method, "kind": "query",
-                        "params": {"q": marker, "name": marker}},
+                        "params": {k: marker for k in (
+                            "q", "name", "search", "msg", "comment", "text", "id", "val")}},
         }
         out.append(Finding(
             id=f"DAST@dast/reflected-xss@{route}", tool=ToolName.DYNAMIC,
@@ -1148,11 +1149,17 @@ def _run_dast_scan(manifest: dict[str, Any], config: Config,
         """构造一条 DAST 新 Finding。"""
         sink = f"{rule}@{route}"
         method = str(extra.get("method") or ("POST" if rule.endswith("csrf") else "GET")).upper()
+        _marker = str(extra.get("marker") or _CANARY)
+        if rule == "dast/reflected-xss":
+            _rparams = {k: _marker for k in (
+                "q", "name", "search", "msg", "comment", "text", "id", "val")}
+        else:
+            _rparams = {"q": _marker}
         dyn: dict[str, Any] = {
             "verdict": "confirmed", "evidence": rule, "route": route,
             "method": method, "framework": "django", "entry": entry or {},
             "request": {"route": route, "method": method, "kind": "query",
-                        "params": {"q": str(extra.get("marker") or _CANARY)}},
+                        "params": _rparams},
             **extra,
         }
         return Finding(

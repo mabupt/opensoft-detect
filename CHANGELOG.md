@@ -103,6 +103,11 @@
 - **LLM 参数规划覆盖 Flask**：动态阶段对 Flask 候选同样调用 `poc_writer` 角色规划请求参数
   （JSON/表单/query 合并，仍只影响参数，confirmed 只看动态证据）；`eval_realvuln_batch.py` 新增
   `--scope core` 子集评测（只评闭环主攻类别）。
+- **动态 confirmed 扩类与基线收口**：Flask 手写 session 注入、Flask DAST 认证/包加载、
+  `lxml.etree` 等子模块承载打点、预过滤 tokenize 修复、prompt v1.9 XXE、`OPENSOFT_DYNAMIC_LLM_PARAMS=0`；
+  RealVuln 统一基线脚本 `scripts/run_baseline.py`（10 项目、双口径 + core、逐条 PoC 复验）；
+  当前动态 confirmed 覆盖 9 类：SQLi / SSTI / 反序列化 / SSRF / path_traversal / reflected_xss /
+  code_injection / XXE / command_injection（10 项目 PoC 复验 26/26 通过）。
 - **模板 XSS（Jinja/Django `| safe`）**：新增 Semgrep generic 规则 `template.unsafe-safe-filter`
   （CWE-79）；SemgrepRunner 自动附加扫描 `.html/.jinja/.j2` 等模板文件（Python 引擎默认不扫模板）。
   threatbyte 全链路：最终报告 TP 4→7 / FN 22→19 / FP 5 不变，F3 16.5→28.5；core 子集 TP 3→6 /
