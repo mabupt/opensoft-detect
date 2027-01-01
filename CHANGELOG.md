@@ -77,6 +77,9 @@
 - **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
   自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
   Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
+- **Flask 探针屏蔽 import 期 `app.run()`**：部分脚本式工程在模块级直接起服务，导入探针会卡住/报错；
+  导入应用前将 `flask.Flask.run` 置为 no-op；vulpy 动态从 48 skipped 变为 2 confirmed（libuser SQLi）。
+- **`OPENSOFT_DYNAMIC_LLM_PARAMS=0`**：可关闭动态阶段 LLM 参数规划（省 token/回归测试用）。
 - **Flask 手写 session 注入**：AST 提取 `session['key']`/`session.get('key')` 键（Finding 所在文件优先，
   回退工程扫描）并通过 `session_transaction()` 注入占位会话，解锁手写 `if 'username' not in session`
   的受保护路由；threatbyte `/upload` 路径遍历动态 confirmed（`open`，track_b=1）且 PoC 复验通过

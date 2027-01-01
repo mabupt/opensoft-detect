@@ -136,6 +136,12 @@ try:
         pass
 except Exception:
     pass
+# 禁用模块级 app.run(...)（部分脚本式 Flask 项目在 import 时直接起服务，会卡住/报错）
+try:
+    import flask as _flask_mod
+    _flask_mod.Flask.run = lambda self, *a, **kw: None
+except Exception:
+    pass
 # 以真实模块名/包名载入（否则 `from app import app` 会二次导入；包内相对导入也会失败）
 _mod_name = os.path.splitext(os.path.basename(_mod_path))[0]
 _mod = None

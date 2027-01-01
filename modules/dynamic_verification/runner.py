@@ -162,6 +162,9 @@ def _llm_request_params(finding: Finding, config: Config) -> dict[str, str]:
     :return: 参数覆盖表。
     """
     global _LLM_DOWN
+    if os.environ.get("OPENSOFT_DYNAMIC_LLM_PARAMS", "1").strip().lower() in (
+            "0", "false", "no", "off"):
+        return {}
     try:
         from modules.llm_analysis.roles import get_role_client
         client = get_role_client("poc_writer", config.llm)
