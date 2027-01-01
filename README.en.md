@@ -44,6 +44,12 @@ exposure are explicit architectural boundaries — not chased with narrow rules.
 | dsvpwa | 9/23/3 | 30.0 | 59.3 | 0 | 0/0 |
 | vulpy | 20/37/31 | 35.5 | 79.5 | 2 | 2/2 |
 
+Real-world 2026 open-source Web app checks (FastAPI, not ranges): RVG (4.4k★) produced a dynamic
+confirmed `weak_hash` (`py/weak-sensitive-data-hashing`: POST `/api/subs` password reaches SHA-256
+in `hash_password`, `track_b>0`) and passed single-request PoC replay via `verify_poc.py`;
+CloakBrowser-Manager and pdfctx are classified `env_incompatible` (KasmVNC startup check /
+stateful `create_app(lib)` factory) instead of fabricating confirmation.
+
 ## Architecture (6 modules)
 
 ```
