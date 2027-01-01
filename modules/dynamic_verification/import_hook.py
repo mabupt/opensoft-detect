@@ -86,6 +86,51 @@ DEFAULT_ENABLED_SINKS: frozenset[str] = frozenset(
      "unsafe_load"})
 
 
+#: 网络类 sink 名：沙箱内对外网络调用失败时返回安全占位响应，避免阻断后续漏洞 sink
+_NETWORK_SINKS: frozenset[str] = frozenset({
+    "get", "post", "put", "delete", "patch", "head", "request", "urlopen",
+})
+
+
+class _MockHTTPResponse:
+    """沙箱内对外网络调用失败时的安全占位响应（仅探测用，不访问真实外网）。"""
+
+    status_code = 200
+    status = 200
+    ok = True
+    text = ""
+    content = b""
+    headers: dict[str, str] = {}
+
+    def json(self) -> dict:
+        return {}
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return b""
+
+    def getcode(self) -> int:
+        return 200
+
+    def __enter__(self) -> "_MockHTTPResponse":
+        return self
+
+    def __exit__(self, *a: Any) -> bool:
+        return False
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    """判断异常是否网络/连接/超时类（不是参数编程错误）。"""
+    if isinstance(exc, OSError):
+        return True
+    names = " ".join(c.__name__.lower() for c in type(exc).__mro__)
+    return any(w in names for w in (
+        "connect", "timeout", "network", "request", "httpx", "aiohttp",
+        "proxy", "ssl", "urlerror", "dns", "transport"))
+
+
 class _DbapiProxy:
     """DB-API 2.0 Connection/Cursor 透明代理。
 
@@ -476,7 +521,22 @@ class SinkPatcherFinder:
                                          stack=stack)
                     except Exception:  # noqa: BLE001
                         pass
-            return orig(*args, **kwargs)
+            try:
+                return orig(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                # 网络 sink 失败（沙箱断网/外部服务不可达）：返回占位响应让应用继续执行后续 sink；
+                # 证据在调用原函数前已记录。异步函数异常发生在 await 时，这里不拦（交由调用方）。
+                try:
+                    import inspect as _inspect
+                    _is_async = _inspect.iscoroutinefunction(orig)
+                except Exception:  # noqa: BLE001
+                    _is_async = False
+                if (not _is_async and sink_name in _NETWORK_SINKS
+                        and _is_network_error(exc)):
+                    logger.info("网络 sink %s 调用失败（%s），返回沙箱占位响应以继续执行",
+                                sink_name, type(exc).__name__)
+                    return _MockHTTPResponse()
+                raise
 
         # 尽量保留元信息（便于栈回溯可读）
         wrapper.__name__ = getattr(orig, "__name__", sink_name)

@@ -983,6 +983,17 @@ _srv.shutdown()
 '''
 
 
+def _py_import_root(file_path: Path) -> Path:
+    """返回为使 ``file_path`` 内绝对包导入（如 from app import config）可用的 sys.path 根。"""
+    root = file_path.parent
+    try:
+        while (root / "__init__.py").is_file() and root.parent != root:
+            root = root.parent
+    except OSError:
+        pass
+    return root
+
+
 def _find_fastapi_app_file(file_path: Path) -> Optional[Path]:
     """定位定义 ``FastAPI(...)`` 实例的文件（自身/同目录树/上层）。
 
@@ -1029,7 +1040,7 @@ def detect_project_entry_fastapi(target: Path) -> Optional[dict[str, Any]]:
     for p in cands:
         try:
             if "FastAPI(" in p.read_text(encoding="utf-8", errors="ignore"):
-                return {"root": str(p.parent), "app_file": str(p)}
+                return {"root": str(_py_import_root(p)), "app_file": str(p)}
         except OSError:
             continue
     return None
@@ -1550,7 +1561,8 @@ class EntryDriver:
             app_file = _find_fastapi_app_file(file_path)
             if app_file is not None:
                 return {"kind": "fastapi", "file_path": str(file_path.resolve()),
-                        "root": str(app_file.parent.resolve()), "app_file": str(app_file.resolve())}
+                        "root": str(_py_import_root(app_file).resolve()),
+                        "app_file": str(app_file.resolve())}
 
         # Django：文件在含 settings.py/manage.py 的项目树内
         proj = _find_django_project(file_path)

@@ -97,7 +97,7 @@ def main() -> int:
     """入口：按路径类型分派安装。"""
     for arg in sys.argv[1:]:
         p = Path(arg)
-        if p.is_file() and p.name.startswith("requirements"):
+        if p.is_file() and (p.name.startswith("requirements") or p.suffix == ".in"):
             install_requirements(p)
         elif p.is_file() and p.name == "pyproject.toml":
             install_project_dir(p.parent, p)

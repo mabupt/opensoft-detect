@@ -69,6 +69,11 @@
   CWE-1336/94/95（SSTI）后 GT 可正确匹配；pythonssti 动态 confirmed 计入 TP。
 - **Django 环境不兼容归类**：`django_setup_failed` 中的 TypeError/AttributeError 等也归为
   `env_incompatible`（旧版 Django 1.9 在 Python 3.11 失败不计入可测试失败）。
+- **动态探针外网调用安全占位**：requests/httpx/urllib 同步网络 sink 调用因沙箱断网失败时返回
+  `_MockHTTPResponse`（证据已在调用前记录），避免前置外网调用阻断后续 sink；python-insecure-app
+  的 FastAPI SSTI 路由由此动态 confirmed（track_b=2，Template/from_string）。
+- **依赖供给支持 `requirements/*.in`**（pip-tools 分层清单，优先 common.in/prod.in/base.in）；
+  **FastAPI 包结构 root 修正**（app/main.py + app/__init__.py 时 root 取包父目录，保证 `from app import config` 导入）。
 - **LLM 排除策略收紧**：只有高置信非凭据 `false_positive` 保持自动排除；中/低置信 FP 与
   硬编码凭据/密钥类 FP 降为 `unverified`（报告归 possible，进入复核）；prompt v1.8 明确
   SECRET_KEY 等实际使用密钥即使位于 config/初始化/测试种子也应判 TP，FP 必须 high 置信。

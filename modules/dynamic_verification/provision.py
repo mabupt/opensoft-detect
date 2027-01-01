@@ -42,6 +42,21 @@ def detect_install_targets(target: Path) -> list[Path]:
     if reqs:
         reqs.sort(key=lambda p: len(p.relative_to(target).parts))
         return [reqs[0]]
+    # pip-tools / 分层 requirements：requirements/common.in、base.in、*.in（排除 dev/test）
+    ins = []
+    for p in target.rglob("*.in"):
+        s_parts = p.as_posix().lower()
+        if "venv" in s_parts or "node_modules" in s_parts:
+            continue
+        if p.parent.name.lower() == "requirements" or p.name.lower() in (
+                "requirements.in", "common.in", "base.in", "prod.in"):
+            if not any(k in p.name.lower() for k in ("dev", "test", "lint")):
+                ins.append(p)
+    if ins:
+        prio = {"common.in": 0, "requirements.in": 1, "prod.in": 2, "base.in": 3}
+        ins.sort(key=lambda p: (prio.get(p.name.lower(), 9),
+                                len(p.relative_to(target).parts), str(p)))
+        return [ins[0]]
     # pyproject / setup.py 项目
     cands: list[Path] = []
     for name in ("pyproject.toml", "setup.py"):
