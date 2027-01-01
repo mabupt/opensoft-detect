@@ -13,6 +13,25 @@
 LLM 误报研判（含知识库闭环）→ **容器内动态实证**（双轨污点检测 + 路线级 DAST）→
 JSON/HTML 报告（四级置信度、CWE-ATT&CK 关联、修复 Diff）。
 
+## 2.0 亮点
+
+- **静态 + LLM + 动态三位一体**：Semgrep / Bandit / CodeQL（`security-extended`）/ pip-audit 产出候选，
+  RAG 富化代码上下文与路由，LLM 只做推理/提参，**结论必须由动态证据确认**。
+- **动态实证闭环**：Import Hook 在进程内替换危险 sink（SQL/命令/反序列化/SSRF/路径/模板/XXE 等），
+  双轨污点检测 + 证据归因（只认归属到该 Finding 的证据）+ 动态独立发现 + 路线级 DAST。
+- **可独立复验的 PoC**：每条动态 confirmed 输出单请求 `output/pocs/*.json`，
+  `scripts/verify_poc.py` 在干净沙箱只重放该请求并核对 `track_b/policy` 证据。
+- **9 类运行时漏洞已实证**：SQLi、SSTI、反序列化（pickle/YAML）、SSRF、路径遍历、反射型 XSS、
+  代码注入、XXE、命令注入；另有 Flask/FastAPI/Django 探针与会话/认证绕过。
+- **真实 2026 开源项目验证**：Veridrop 动态确认 SSRF（`httpx.AsyncClient`）并 5/5 PoC 复验；
+  HexStrike AI（17.6k★）全流程自动确认 `py/command-line-injection@6877`（`Popen(shell=True)`）。
+- **大工程可自动跑完**：预算/超时闸（RAG、LLM triage、动态候选、pip-audit、依赖镜像供给）、
+  切片/预过滤/证据路由缓存、探针结果复用，避免单文件数百告警拖死流水线。
+- **报告与工程化**：四级置信度（confirmed / high_suspicious / possible / excluded）、
+  CWE→ATT&CK、分引擎误报率、修复 Diff、HTML 报告、CI 编译+冒烟+降级自检。
+
+## 实测与基线
+
 > 实测（人工靶场 pygoat，通用代码无特判）：静态 479 条 · 最终报告 TP 437 / FP 11（误报率 2.5%）·
 > **动态 confirmed 18**（10 条静态 Finding 证据归因 + 5 条动态独立 SQLi + 3 条 DAST 独立发现）/
 > retry_poc 3 / not_reproduced 34。动态结论只认可归因到具体 Finding 的污点/策略证据，

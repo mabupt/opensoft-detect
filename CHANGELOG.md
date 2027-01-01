@@ -2,10 +2,13 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
-## [Unreleased] - 2.0
+## [2.0.0] - 2027-01-01
 
 以**动态验证与 PoC 实证**为重点，补齐证据归因、独立发现、可复验 PoC 与动态上下文，并借鉴
 官方/成熟开源规则（Bandit、CodeQL `security-extended`）。
+
+**2.0 亮点**：静态 + RAG + LLM 研判 + 动态实证闭环；9 类运行时漏洞动态确认；单请求 PoC 可独立复验；
+2026 真实开源项目（Veridrop SSRF、HexStrike 命令注入自动全流程）验证；大工程预算/止损/缓存。
 
 ### 新增
 

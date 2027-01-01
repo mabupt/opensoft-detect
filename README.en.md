@@ -15,6 +15,30 @@ slicing / routing / CWE enrichment → LLM triage (with a knowledge-base feedbac
 **in-container dynamic proof** (dual-track taint detection + route-level DAST) →
 JSON/HTML reports (four confidence tiers, CWE→ATT&CK mapping, fix diffs).
 
+## What's new in 2.0
+
+- **Static + LLM + dynamic in one loop**: Semgrep / Bandit / CodeQL (`security-extended`) /
+  pip-audit propose candidates, RAG enriches code context and routes, the LLM reasons and
+  proposes parameters only — **conclusions require runtime evidence**.
+- **Dynamic proof pipeline**: in-process import hooks instrument dangerous sinks, dual-track
+  taint detection + evidence attribution (only evidence tied to the finding counts) + dynamic-only
+  discovery + route-level DAST.
+- **Independently replayable PoCs**: every dynamic confirmed finding ships a single-request
+  `output/pocs/*.json`; `scripts/verify_poc.py` replays it in a clean sandbox and re-checks
+  `track_b/policy` evidence.
+- **9 runtime vulnerability classes confirmed**: SQLi, SSTI, deserialization (pickle/YAML), SSRF,
+  path traversal, reflected XSS, code injection, XXE, command injection.
+- **Validated on real 2026 open-source projects**: Veridrop SSRF (`httpx.AsyncClient`, 5/5 PoCs
+  replayed); HexStrike AI (17.6k★) full pipeline automatically confirms
+  `py/command-line-injection@6877` (`Popen(shell=True)`).
+- **Runs large projects end-to-end**: budgets and stop-loss guards (RAG, LLM triage, dynamic
+  candidates, pip-audit, dependency-image provisioning), slicer/prefilter/evidence caches and
+  probe result reuse.
+- **Reporting & engineering**: four confidence tiers, CWE→ATT&CK mapping, per-engine FP rates,
+  fix diffs, HTML report, CI compile/smoke/degraded self-check.
+
+## Measurements and baseline
+
 > Measured on an intentionally vulnerable Django lab (pygoat, generic code with no per-project
 > special-casing): 479 static findings · final report TP 437 / FP 11 (2.5% FP) ·
 > **18 dynamically confirmed** (10 evidence-attributed findings + 5 dynamically discovered SQLi +
