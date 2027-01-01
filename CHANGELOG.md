@@ -80,6 +80,9 @@
   预过滤 tokenize 结果按文件缓存；证据路由查找 AST/路由缓存（修复动态独立发现去重卡死）。
   实测 HexStrike AI 全流程（`main.py --attempt-dynamic`）自动跑通：`py/command-line-injection@6877`
   动态 confirmed（POST `/api/tools/nmap` → `subprocess.Popen(shell=True)`，`track_b=39`），PoC 复验 passed。
+- **Flask PoC 请求记录修复**：表单端点返回 4xx/5xx 时会回退 JSON 重试；现在只有在表单请求未触发
+  任何污点/策略证据时才把 PoC 记录为 JSON，否则保留真正触发表单请求（修复 DVFA/extremely/vulpy
+  等 PoC 复验 `route_hits=0`）。同时更新 `std4` 基线（10 项目，动态 confirmed 24 条，PoC 24/24 通过）。
 - **动态/富化再提速**：`route_summary` 上限 `OPENSOFT_ROUTE_SUMMARY_MAX`（默认 30，减少大工程
   LLM 提示词膨胀，`route_total` 保留总数）；单轮动态验证内按探针脚本内容哈希缓存执行结果
   （多候选生成相同探针时只跑一次，HexStrike 20 候选 → 5 个唯一探针）；pip-audit 超时/供给失败

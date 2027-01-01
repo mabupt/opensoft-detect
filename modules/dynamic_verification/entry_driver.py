@@ -449,8 +449,12 @@ for _rule in _rules:
                 if _files:
                     _rq["files"] = {k: v[1] for k, v in _files.items()}
                 _REQS.append(_rq)
+                _b_before = tb.hit_count(); _p_before = pc.hit_count()
                 _resp = _do_call(_m, _path, "form", _form, _hdrs, _files)
-                # 表单不被接受（JSON API 端点）：回退 JSON 通用载荷，记录 JSON 请求供 PoC 复验
+                _form_hit = (tb.hit_count() > _b_before or pc.hit_count() > _p_before)
+                # 表单不被接受（JSON API 端点）：回退 JSON 通用载荷；仅当表单请求
+                # 没有触发任何污点/策略证据时，才把记录的 PoC 请求替换为 JSON
+                # （否则保留真正触发证据的表单请求，避免复验失败）。
                 if _resp is not None and int(getattr(_resp, "status_code", 200)) >= 400:
                     _jbd = dict(_JSON_DEFAULT)
                     _jbd.update(PARAMS or {})
@@ -458,8 +462,11 @@ for _rule in _rules:
                             "params": {str(_k): str(_v) for _k, _v in _jbd.items()}}
                     if _COOKIES:
                         _rq2["cookies"] = dict(_COOKIES)
-                    _REQS[-1] = _rq2
-                    _do_call(_m, _path, "json", _jbd, _hdrs)
+                    if _form_hit:
+                        _do_call(_m, _path, "json", _jbd, _hdrs)
+                    else:
+                        _REQS[-1] = _rq2
+                        _do_call(_m, _path, "json", _jbd, _hdrs)
             out["routes_tried"] += 1
         except Exception:
             pass

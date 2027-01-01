@@ -46,7 +46,7 @@ JSON/HTML reports (four confidence tiers, CWE→ATT&CK mapping, fix diffs).
 > require evidence attributed to the specific finding and ship with a single-request PoC that
 > can be replayed independently.
 
-### RealVuln 10-project baseline (`output/vuln_bench/std3/`)
+### RealVuln 10-project baseline (`output/vuln_bench/std4/`)
 
 Scope: **final** (excluded findings not counted) / **raw** (including excluded) / **core**
 (only closed-loop classes, filtering both GT and predictions); PoC verify replays every
@@ -57,16 +57,16 @@ exposure are explicit architectural boundaries — not chased with narrow rules.
 
 | Project | final TP/FN/FP | final F3 | core F3 | confirmed | PoC verify |
 |---|---:|---:|---:|---:|---:|
-| dvblab | 8/14/7 | 37.6 | 100.0 | 5 | 5/5 |
-| threatbyte | 7/19/6 | 28.3 | 82.2 | 4 | 4/4 |
-| pythonssti | 1/1/0 | 52.6 | 52.6 | 1 | 1/1 |
+| dvblab | 8/14/7 | 37.6 | 98.6 | 6 | 6/6 |
+| threatbyte | 7/19/4 | 28.6 | 84.5 | 2 | 2/2 |
+| pythonssti | 2/0/0 | 100.0 | 100.0 | 1 | 1/1 |
 | python-insecure-app | 2/6/0 | 27.0 | 27.0 | 1 | 1/1 |
-| extremely-vulnerable-flask-app | 6/26/4 | 20.1 | 50.5 | 6 | 6/6 |
-| damn-vulnerable-flask-application | 4/7/5 | 37.0 | 58.8 | 5 | 5/5 |
-| intentionally-vulnerable-python-application | 6/1/3 | 83.3 | 93.0 | 2 | 2/2 |
-| vampi | 3/12/5 | 21.0 | 100.0 | 0 | 0/0 |
-| dsvpwa | 9/23/3 | 30.0 | 59.3 | 0 | 0/0 |
-| vulpy | 20/37/31 | 35.5 | 79.5 | 2 | 2/2 |
+| extremely-vulnerable-flask-app | 6/26/2 | 20.3 | 51.5 | 3 | 3/3 |
+| damn-vulnerable-flask-application | 4/7/7 | 36.4 | 57.7 | 5 | 5/5 |
+| intentionally-vulnerable-python-application | 6/1/4 | 82.2 | 90.9 | 2 | 2/2 |
+| vampi | 4/11/6 | 27.6 | 83.3 | 2 | 2/2 |
+| dsvpwa | 10/22/3 | 33.2 | 66.7 | 0 | 0/0 |
+| vulpy | 19/38/34 | 33.6 | 73.3 | 2 | 2/2 |
 
 Real-world 2026 open-source Web app checks (FastAPI, not ranges): RVG (4.4k★) produced a dynamic
 confirmed `weak_hash` (`py/weak-sensitive-data-hashing`: POST `/api/subs` password reaches SHA-256
@@ -145,7 +145,7 @@ python scripts/verify_poc.py output/pocs/<hash>.json
 python scripts/eval_securityeval.py --findings output/findings.json --root <SecurityEval dir>
 python scripts/eval_realvuln.py --gt <ground-truth.json> --root <project-path> --findings output/findings.json
 python scripts/eval_realvuln_batch.py   # multi-project static / verified / dynamic comparison
-python scripts/run_baseline.py --work-dir output/vuln_bench/std3   # 10-project baseline + PoC replay
+python scripts/run_baseline.py --work-dir output/vuln_bench/std4   # 10-project baseline + PoC replay
 python scripts/eval_realvuln.py --gt <gt.json> --root <p> --findings <f.json> --scope core  # core scope
 
 # Other useful flags

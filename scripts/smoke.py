@@ -682,7 +682,7 @@ def check_key_functions() -> list[str]:
         _flask_ok = True
     except SyntaxError:
         _flask_ok = False
-    expect(_flask_ok and "_JSON_DEFAULT" in _flask
+    expect(_flask_ok and "_JSON_DEFAULT" in _flask and "_form_hit" in _flask
            and '_do_call(_m, _path, "json", _jbd, _hdrs)' in _flask,
            "Flask 探针 JSON 回退模板异常")
 
