@@ -274,6 +274,17 @@ _JB = {str(k): str(v) for k, v in (JSON_BODY or {}).items()}
 _RK = {"query": list((REQ_KEYS or {}).get("query") or []),
        "form": list((REQ_KEYS or {}).get("form") or []),
        "files": list((REQ_KEYS or {}).get("files") or [])}
+_JSON_DEFAULT = {"target": "__OSD_CANARY_7f3a__", "host": "__OSD_CANARY_7f3a__",
+    "domain": "__OSD_CANARY_7f3a__", "url": "http://127.0.0.1:1/__OSD_CANARY_7f3a__",
+    "cmd": "__OSD_CANARY_7f3a__; id", "command": "__OSD_CANARY_7f3a__; id",
+    "q": "__OSD_CANARY_7f3a__", "name": "__OSD_CANARY_7f3a__",
+    "username": "__OSD_CANARY_7f3a__", "password": "__OSD_CANARY_7f3a__",
+    "search": "__OSD_CANARY_7f3a__", "query": "__OSD_CANARY_7f3a__",
+    "input": "__OSD_CANARY_7f3a__", "file": "__OSD_CANARY_7f3a__",
+    "filename": "__OSD_CANARY_7f3a__", "path": "../../__OSD_CANARY_7f3a__",
+    "template": "{{7*7}}__OSD_CANARY_7f3a__", "code": "__OSD_CANARY_7f3a__",
+    "xml": "<a>__OSD_CANARY_7f3a__</a>", "additional_args": "__OSD_CANARY_7f3a__ -T4",
+    "scan_type": "-sCV", "ports": "__OSD_CANARY_7f3a__", "ip": "__OSD_CANARY_7f3a__"}
 def _val_for_key(_k):
     _kl = str(_k).lower()
     _C = "__OSD_CANARY_7f3a__"
@@ -321,19 +332,17 @@ except Exception:
 _rules = []
 def _do_call(_m, _p, _kind, _params, _headers, _files=None):
     if _m == "GET":
-        _client.get(_p, query_string=_params, headers=_headers)
-    elif _m == "DELETE":
-        _client.delete(_p, query_string=_params, headers=_headers)
-    else:
-        _fn = getattr(_client, _m.lower(), None) or _client.post
-        if _kind == "json":
-            _fn(_p, json=_params, headers=_headers)
-        elif _files:
-            _d2 = dict(_params or {})
-            _d2.update(_files)
-            _fn(_p, data=_d2, content_type="multipart/form-data", headers=_headers)
-        else:
-            _fn(_p, data=_params, headers=_headers)
+        return _client.get(_p, query_string=_params, headers=_headers)
+    if _m == "DELETE":
+        return _client.delete(_p, query_string=_params, headers=_headers)
+    _fn = getattr(_client, _m.lower(), None) or _client.post
+    if _kind == "json":
+        return _fn(_p, json=_params, headers=_headers)
+    if _files:
+        _d2 = dict(_params or {})
+        _d2.update(_files)
+        return _fn(_p, data=_d2, content_type="multipart/form-data", headers=_headers)
+    return _fn(_p, data=_params, headers=_headers)
 if REPLAY:
     _r = REPLAY
     _p = str(_r.get("route") or "/")
@@ -414,6 +423,8 @@ for _rule in _rules:
             else:
                 _form = {"username": "probe", "serialized_data": _payload or "x",
                          "comment": "x", "name": "x", "val": "x",
+                         "target": "__OSD_CANARY_7f3a__", "host": "__OSD_CANARY_7f3a__",
+                         "domain": "__OSD_CANARY_7f3a__", "command": "__OSD_CANARY_7f3a__; id",
                          "password": "__OSD_CANARY_7f3a__",
                          "search": "__OSD_CANARY_7f3a__",
                          "q": "__OSD_CANARY_7f3a__",
@@ -438,7 +449,17 @@ for _rule in _rules:
                 if _files:
                     _rq["files"] = {k: v[1] for k, v in _files.items()}
                 _REQS.append(_rq)
-                _do_call(_m, _path, "form", _form, _hdrs, _files)
+                _resp = _do_call(_m, _path, "form", _form, _hdrs, _files)
+                # 表单不被接受（JSON API 端点）：回退 JSON 通用载荷，记录 JSON 请求供 PoC 复验
+                if _resp is not None and int(getattr(_resp, "status_code", 200)) >= 400:
+                    _jbd = dict(_JSON_DEFAULT)
+                    _jbd.update(PARAMS or {})
+                    _rq2 = {"route": _path, "method": _m, "kind": "json",
+                            "params": {str(_k): str(_v) for _k, _v in _jbd.items()}}
+                    if _COOKIES:
+                        _rq2["cookies"] = dict(_COOKIES)
+                    _REQS[-1] = _rq2
+                    _do_call(_m, _path, "json", _jbd, _hdrs)
             out["routes_tried"] += 1
         except Exception:
             pass

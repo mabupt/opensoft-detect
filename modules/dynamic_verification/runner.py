@@ -505,7 +505,7 @@ def _handle_one(finding: Finding,
             app_file=entry.get("app_file"),
             params=(pre_params if pre_params is not None
                     else _llm_request_params(finding, config)))
-        pip: list[str] = ["flask"]
+        pip: list[str] = ["flask", "requests"]
         timeout: int = 120
     elif http_mode:
         # 真 HTTP：同进程 WSGI 起服 + 会话 + 免 CSRF + 按视图路由打点（更真实）
@@ -884,7 +884,7 @@ def _run_route_scan(manifest: dict[str, Any], config: Config,
     if kind == "flask":
         script = driver.build_probe_script(dummy, config.paths.workspace_root, config.target,
                                            app_file=entry.get("app_file"), params={})
-        pip: list[str] = ["flask"]
+        pip: list[str] = ["flask", "requests"]
         run_timeout = 120
     elif kind == "fastapi":
         script = driver.build_fastapi_probe(dummy, config.paths.workspace_root, entry, params={})
@@ -1129,7 +1129,7 @@ def _run_dast_scan(manifest: dict[str, Any], config: Config,
         script = driver.build_flask_dast(fl, config.paths.workspace_root)
         sp = scratch / "dast_flask.py"
         sp.write_text(script, encoding="utf-8")
-        pip_list = ["flask"]
+        pip_list = ["flask", "requests"]
         for dep in _app_requires(target):
             if dep.lower() not in {p.lower() for p in pip_list}:
                 pip_list.append(dep)

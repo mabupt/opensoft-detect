@@ -386,7 +386,6 @@ _DYNAMIC_SINK_CWE: dict[str, tuple[str, str]] = {
     "path_traversal": ("CWE-22", "high"),
     "ssti": ("CWE-1336", "high"),
     "xxe": ("CWE-611", "high"),
-    "weak_hash": ("CWE-327", "medium"),
 }
 
 
@@ -417,7 +416,7 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
     """
     from models import (ConfidenceLevel, Finding, Location, Severity,
                         ToolName, VulnerabilityStatus)
-    seen: set[tuple[str, int, str, str, str]] = set()
+    seen: set[tuple[str, int, str]] = set()
     out: list[Any] = []
     for ev in evidence_items:
         try:
@@ -444,7 +443,8 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                 location_kind = "route_handler"
             elif not host_file:
                 continue
-            key = (host_file, line, cat, route, method, location_kind)
+            # 同一 sink 行 + 同类别的动态证据只产出一条（避免同一 helper 被多路由重复计数）
+            key = (host_file, line, cat)
             if key in seen:
                 continue
             # 与已有 Finding 去重（位置邻近或同类别同路由）

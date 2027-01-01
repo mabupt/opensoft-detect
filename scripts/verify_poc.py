@@ -47,6 +47,10 @@ def _finding_from_poc(poc: dict[str, Any]) -> Finding:
     )
 
 
+#: 是否在复验前自动构建项目依赖镜像（--no-provision 可跳过，走基础镜像 + 浅依赖）
+_PROVISION = True
+
+
 def _verify_dast(poc_path: Path, poc: dict[str, Any], timeout: int = 180) -> dict[str, Any]:
     """DAST PoC 单请求复验：按记录的 route/method/params 重放并检查同一类 DAST 命中。"""
     target = Path(str(poc.get("target") or ""))
@@ -95,7 +99,7 @@ def _verify_dast(poc_path: Path, poc: dict[str, Any], timeout: int = 180) -> dic
                 pip.append(dep)
     elif kind == "flask":
         script = driver.build_flask_dast(entry, ws, replay=replay)
-        pip = ["flask"]
+        pip = ["flask", "requests"]
         run_timeout = min(timeout, 120)
         for dep in _app_requires(target):
             if dep.lower() not in {p.lower() for p in pip}:
@@ -103,13 +107,14 @@ def _verify_dast(poc_path: Path, poc: dict[str, Any], timeout: int = 180) -> dic
     else:
         return {"poc": str(poc_path), "poc_kind": "dast", "passed": False,
                 "reason": f"未知入口类型：{kind}"}
-    try:
-        from modules.dynamic_verification.provision import ensure_project_image
-        tag = ensure_project_image(target, cfg)
-        if tag:
-            cfg.docker.image = tag
-    except Exception:  # noqa: BLE001
-        pass
+    if _PROVISION:
+        try:
+            from modules.dynamic_verification.provision import ensure_project_image
+            tag = ensure_project_image(target, cfg)
+            if tag:
+                cfg.docker.image = tag
+        except Exception:  # noqa: BLE001
+            pass
     executor = DockerExecutor(cfg.docker)
     if not executor.available():
         return {"poc": str(poc_path), "poc_kind": "dast", "passed": False,
@@ -180,7 +185,7 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
                                            app_file=entry.get("app_file"), params=params,
                                            replay=replay)
         replay_used = True
-        pip: list[str] = ["flask"]
+        pip: list[str] = ["flask", "requests"]
         run_timeout = min(timeout, 120)
         for dep in _app_requires(target):
             if dep.lower() not in {p.lower() for p in pip}:
@@ -209,13 +214,14 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
         return {"poc": str(poc_path), "passed": False, "reason": f"未知入口类型：{kind}"}
 
     # 与主流程一致：尽量复用已供给镜像
-    try:
-        from modules.dynamic_verification.provision import ensure_project_image
-        tag = ensure_project_image(target, cfg)
-        if tag:
-            cfg.docker.image = tag
-    except Exception:  # noqa: BLE001
-        pass
+    if _PROVISION:
+        try:
+            from modules.dynamic_verification.provision import ensure_project_image
+            tag = ensure_project_image(target, cfg)
+            if tag:
+                cfg.docker.image = tag
+        except Exception:  # noqa: BLE001
+            pass
     executor = DockerExecutor(cfg.docker)
     if not executor.available():
         return {"poc": str(poc_path), "passed": False, "reason": "docker 不可用"}
@@ -281,7 +287,11 @@ def main() -> int:
     ap.add_argument("pocs", nargs="+", help="PoC JSON 文件路径")
     ap.add_argument("--timeout", type=int, default=180)
     ap.add_argument("--json", default="", help="结果写入 JSON 文件")
+    ap.add_argument("--no-provision", action="store_true", default=False,
+                    help="跳过项目依赖镜像自动构建（重型依赖工程/快速复验）")
     args = ap.parse_args()
+    global _PROVISION
+    _PROVISION = not bool(args.no_provision)
     results: list[dict[str, Any]] = []
     for p in args.pocs:
         r = verify_one(Path(p), timeout=args.timeout)

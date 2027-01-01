@@ -68,6 +68,13 @@
   `TestClient` 等非目标 HTTP 客户端自身调用，避免把探针请求误判为 SSRF；库内证据的
   路由处理函数回退仅限 DB 执行类 sink）；URL 类参数值确保带 `http://` 前缀；
   表单回退后统一记录 `kind=form` 使 PoC 单请求复验一致。
+- **Flask 注入类动态验证增强**：非 GET 请求表单返回 4xx/5xx 时自动回退 JSON 通用载荷
+  （`target/host/domain/url/cmd/command/additional_args` 等，记录 JSON 请求供 PoC 复验）；
+  Flask 探针运行依赖补 `requests`；动态独立发现不再把 `weak_hash` 当作漏洞产出（密码学弱点静态/策略即可），
+  且同一 sink 行同类别的动态证据按 `(file,line,cat)` 去重；`verify_poc.py` 新增 `--no-provision`
+  跳过重型依赖镜像构建。验证：HexStrike AI（17.6k★）`py/command-line-injection@6877`
+  动态 confirmed（POST `/api/tools/nmap` → `subprocess.Popen(shell=True)`，`track_b>0`），
+  单请求 PoC 复验 passed。
 - **Django 探针只读工作目录**：`/workspace` 只读导致 `views.py` 写 `app.log` 报
   `Read-only file system`，所有具体页面 500（confirmed 28 → 1）；探针 `os.chdir(_ROOT)` 到可写副本根后恢复。
 - **探针写坏被测源码**：沙箱始终使用被测工程副本挂载（仓库内 `/workspace`、仓库外 `/target`）。

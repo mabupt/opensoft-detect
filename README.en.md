@@ -50,7 +50,10 @@ in `hash_password`, `track_b>0`) and passed single-request PoC replay via `verif
 Veridrop (870★) produced **5 dynamic confirmed** findings (4 SSRF: static `py/partial-ssrf`
 attribute + 3 dynamic-only, user-controlled `base_url` reaches `httpx.AsyncClient` requests via
 POST `/api/probe` and `/api/detect/*`, `track_b=1~6`; plus one strategy-level `weak_hash`),
-with **5/5 single-request PoCs passing replay**; CloakBrowser-Manager and pdfctx are classified
+with **5/5 single-request PoCs passing replay**; HexStrike AI (17.6k★, Flask) produced a dynamic
+confirmed `py/command-line-injection@6877` (targeted dynamic check of the 2 CodeQL command-injection
+candidates: POST `/api/tools/nmap` `target` reaches `subprocess.Popen(shell=True)`, `track_b>0`)
+with a passing single-request PoC; CloakBrowser-Manager and pdfctx are classified
 `env_incompatible` (KasmVNC startup check / stateful `create_app(lib)` factory) instead of
 fabricating confirmation.
 
