@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="600" viewBox="0 0 980 600" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <rect width="980" height="600" fill="#ffffff"/>
+
+  <text x="48" y="34" font-size="19" font-weight="700" fill="#111827">OpenSoft Detect 2.0 — 检测流水线</text>
+  <text x="48" y="54" font-size="12" fill="#6b7280">每一级产出可追溯的 JSON 产物，任一级外部依赖缺失时自动降级</text>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#9ca3af"/>
+    </marker>
+  </defs>
+
+  <rect x="48" y="72" width="560" height="50" rx="7" fill="#f3f4f6" stroke="#d1d5db"/>
+  <text x="68" y="103" font-size="14" fill="#111827">被测工程（任意 Python 项目）</text>
+  <text x="628" y="103" font-size="12" fill="#6b7280">--target</text>
+
+  <line x1="328" y1="122" x2="328" y2="136" stroke="#9ca3af" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="48" y="138" width="560" height="50" rx="7" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="68" y="169" font-size="14" fill="#111827">模块0　文件遍历与过滤</text>
+  <text x="628" y="169" font-size="12" fill="#6b7280">file_manifest.json</text>
+
+  <line x1="328" y1="188" x2="328" y2="202" stroke="#9ca3af" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="48" y="204" width="560" height="50" rx="7" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="68" y="235" font-size="14" fill="#111827">模块1　静态分析　Semgrep · CodeQL · Bandit · pip-audit</text>
+  <text x="628" y="235" font-size="12" fill="#6b7280">findings.json</text>
+
+  <line x1="328" y1="254" x2="328" y2="268" stroke="#9ca3af" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="48" y="270" width="560" height="50" rx="7" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="68" y="301" font-size="14" fill="#111827">模块2　上下文富化　AST 路由 / 代码切片 / RAG 检索</text>
+  <text x="628" y="301" font-size="12" fill="#6b7280">enriched_findings.json</text>
+
+  <line x1="328" y1="320" x2="328" y2="334" stroke="#9ca3af" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="48" y="336" width="560" height="50" rx="7" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="68" y="367" font-size="14" fill="#111827">模块3　LLM 误报研判　确定性预过滤 + 知识库闭环</text>
+  <text x="628" y="367" font-size="12" fill="#6b7280">verified_findings.json</text>
+
+  <line x1="328" y1="386" x2="328" y2="400" stroke="#9ca3af" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="48" y="402" width="560" height="50" rx="7" fill="#eef2ff" stroke="#6366f1" stroke-width="1.6"/>
+  <text x="68" y="433" font-size="14" font-weight="600" fill="#312e81">模块4　动态实证　Import Hook · 双轨污点 · 证据归因</text>
+  <text x="628" y="433" font-size="12" fill="#4338ca">dynamic_findings.json</text>
+
+  <line x1="328" y1="452" x2="328" y2="466" stroke="#9ca3af" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect x="48" y="468" width="560" height="50" rx="7" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="68" y="499" font-size="14" fill="#111827">模块5　报告　四级置信度 · CWE→ATT&amp;CK · 修复 Diff</text>
+  <text x="628" y="499" font-size="12" fill="#6b7280">final_report.json / .html</text>
+
+  <rect x="628" y="430" width="304" height="22" rx="4" fill="#eef2ff"/>
+  <text x="638" y="446" font-size="11" fill="#4338ca">output/pocs/*.json　单请求可复验 PoC</text>
+
+  <line x1="640" y1="72" x2="640" y2="518" stroke="#e5e7eb" stroke-width="1"/>
+
+  <text x="664" y="90" font-size="12" font-weight="600" fill="#374151">降级契约</text>
+  <text x="664" y="110" font-size="11" fill="#6b7280">Semgrep / CodeQL / Bandit / pip-audit 缺失 → 其余引擎继续</text>
+  <text x="664" y="128" font-size="11" fill="#6b7280">Qdrant 不可用 → 跳过向量检索，保留 AST 富化</text>
+  <text x="664" y="146" font-size="11" fill="#6b7280">LLM 未配置 → 保持 unverified 低置信，静态结论独立成立</text>
+  <text x="664" y="164" font-size="11" fill="#6b7280">Docker 不可用 → 仅输出静态结论</text>
+
+  <text x="664" y="204" font-size="12" font-weight="600" fill="#374151">动态确认只看证据</text>
+  <text x="664" y="224" font-size="11" fill="#6b7280">track_b &gt; 0（canary 污点到达 sink）</text>
+  <text x="664" y="242" font-size="11" fill="#6b7280">或 policy 命中，且须归属到该 Finding</text>
+  <text x="664" y="260" font-size="11" fill="#6b7280">文件 + 行号 ±10 + sink 类别一致</text>
+  <text x="664" y="278" font-size="11" fill="#6b7280">LLM 判定不构成 confirmed 依据</text>
+
+  <text x="664" y="318" font-size="12" font-weight="600" fill="#374151">9 类运行时漏洞</text>
+  <text x="664" y="338" font-size="11" fill="#6b7280">SQLi · SSTI · 反序列化 · SSRF · 路径遍历</text>
+  <text x="664" y="356" font-size="11" fill="#6b7280">反射 XSS · 代码注入 · XXE · 命令注入</text>
+</svg>
