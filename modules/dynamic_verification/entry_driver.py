@@ -1334,6 +1334,7 @@ _FLASK_DAST_TEMPLATE = r'''import sys, os, json, uuid, importlib.util
 
 WORKSPACE = "/workspace"; _ROOT = @@ROOT@@
 REPLAY = @@REPLAY@@
+SESSION_KEYS = @@SESSION_KEYS@@
 for _p in (WORKSPACE, _ROOT, "/tmp/stubs"):
     if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
@@ -1344,25 +1345,71 @@ if _app_dir and os.path.isdir(_app_dir):
         sys.path.insert(0, _app_dir)
 from modules.dynamic_verification.stubs import install_stub_finder
 install_stub_finder()
+try:
+    import flask_login as _fl
+    import flask_login.utils as _flu
+    class _ProbeUser:
+        id = 1; is_authenticated = True; is_active = True; is_anonymous = False
+        def get_id(self): return "1"
+        def __getattr__(self, _name): return None
+    _fl.login_required = lambda f=None, **kw: (f if f is not None else (lambda g: g))
+    _flu._get_user = lambda: _ProbeUser()
+except Exception:
+    pass
+try:
+    import flask as _flask_mod
+    _flask_mod.Flask.run = lambda self, *a, **kw: None
+except Exception:
+    pass
 _mod_path = @@APPFILE@@
-_mod_name = os.path.splitext(os.path.basename(_mod_path))[0]
-_existing = sys.modules.get(_mod_name)
-if _existing is not None and getattr(_existing, "__file__", None) \
-        and os.path.abspath(_existing.__file__) == os.path.abspath(_mod_path):
-    _mod = _existing
-else:
-    if _existing is not None:
-        _mod_name = "_probe_" + _mod_name
+_mod_dir = os.path.dirname(_mod_path)
+_mod = None
+try:
+    if os.path.basename(_mod_path) == "__init__.py" and os.path.isfile(
+            os.path.join(_mod_dir, "__init__.py")):
+        _parent_dir = os.path.dirname(_mod_dir)
+        if _parent_dir and _parent_dir not in sys.path:
+            sys.path.insert(0, _parent_dir)
+        _mod = importlib.import_module(os.path.basename(_mod_dir))
+    elif os.path.isfile(os.path.join(_mod_dir, "__init__.py")):
+        _parent_dir = os.path.dirname(_mod_dir)
+        if _parent_dir and _parent_dir not in sys.path:
+            sys.path.insert(0, _parent_dir)
+        _mod = importlib.import_module(os.path.basename(_mod_dir) + "." +
+                                       os.path.splitext(os.path.basename(_mod_path))[0])
+except Exception:
+    _mod = None
+if _mod is None:
+    _mod_name = os.path.splitext(os.path.basename(_mod_path))[0]
     _spec = importlib.util.spec_from_file_location(_mod_name, _mod_path)
     _mod = importlib.util.module_from_spec(_spec); sys.modules[_mod_name] = _mod
     try:
         _spec.loader.exec_module(_mod)
     except Exception:
         print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": []})); sys.exit(0)
-_app = getattr(_mod, "app", None)
+def _find_flask_app(_m):
+    for _n in ("app", "vuln_app", "application"):
+        _v = getattr(_m, _n, None)
+        if _v is not None and hasattr(_v, "test_client"):
+            return _v
+    for _v in list(vars(_m).values()):
+        if hasattr(_v, "test_client") and hasattr(_v, "url_map"):
+            return _v
+        _w = getattr(_v, "app", None)
+        if _w is not None and hasattr(_w, "test_client"):
+            return _w
+    return None
+_app = _find_flask_app(_mod)
 _hits = []
 if _app is not None and hasattr(_app, "test_client"):
     _c = _app.test_client()
+    try:
+        if SESSION_KEYS:
+            with _c.session_transaction() as _ss:
+                for _sk, _sv in dict(SESSION_KEYS).items():
+                    _ss[_sk] = _sv
+    except Exception:
+        pass
     if REPLAY:
         _rr = str(REPLAY.get("route") or "/")
         _rm = str(REPLAY.get("method") or "GET").upper()
@@ -1724,6 +1771,11 @@ class EntryDriver:
                             break
             except Exception:  # noqa: BLE001
                 pass
+        return EntryDriver._session_map_from_keys(keys)
+
+    @staticmethod
+    def _session_map_from_keys(keys: list[str]) -> dict[str, Any]:
+        """把 session 键映射为占位值（admin/role/user_id/username/email 等语义）。"""
         out: dict[str, Any] = {}
         for k in sorted(set(keys))[:15]:
             kl = k.lower()
@@ -1743,6 +1795,33 @@ class EntryDriver:
                 v = "probe"
             out[k] = v
         return out
+
+    @staticmethod
+    def _session_keys_for_root(root: Path) -> dict[str, Any]:
+        """扫描工程源码提取 session 键并生成占位会话（供 DAST 使用）。"""
+        import re as _re
+        pat = _re.compile(
+            r"(?:flask\.)?session\s*(?:\.\s*get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]")
+        keys: list[str] = []
+        try:
+            files = []
+            for p in Path(root).rglob("*.py"):
+                if any(part in {"venv", ".venv", "node_modules", "__pycache__", ".git"}
+                       for part in p.parts):
+                    continue
+                files.append(p)
+                if len(files) >= 300:
+                    break
+            for p in files:
+                try:
+                    keys.extend(pat.findall(p.read_text(encoding="utf-8", errors="ignore")))
+                except OSError:
+                    continue
+                if len(set(keys)) >= 15:
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        return EntryDriver._session_map_from_keys(keys)
 
     @staticmethod
     def _deser_cookie_payloads(finding: Finding) -> dict[str, str]:
@@ -2085,9 +2164,11 @@ class EntryDriver:
         """
         cont_app = self._to_container(Path(entry["app_file"]), workspace_root, entry.get("root"))
         cont_root = container_root_for(Path(entry["root"]), workspace_root)
+        session_keys = self._session_keys_for_root(Path(entry.get("root") or "."))
         return (_FLASK_DAST_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
                 .replace("@@APPFILE@@", json.dumps(cont_app))
+                .replace("@@SESSION_KEYS@@", json.dumps(session_keys))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
     @staticmethod
