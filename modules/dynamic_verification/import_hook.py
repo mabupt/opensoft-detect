@@ -355,6 +355,12 @@ class SinkPatcherFinder:
         :param key: 点路径（首段必须是 importable 模块）。
         :return: 目标对象；失败返回 None。
         """
+        # 先尝试整体作为模块导入（处理 lxml.etree / urllib.request / xml.etree.ElementTree
+        # 这类父包未暴露子模块属性的情况；旧实现 getattr(lxml, "etree") 为 None 导致漏打点）
+        try:
+            return importlib.import_module(key)
+        except Exception:  # noqa: BLE001
+            pass
         parts = key.split(".")
         try:
             obj: Any = importlib.import_module(parts[0])

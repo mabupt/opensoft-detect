@@ -77,6 +77,9 @@
 - **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
   自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
   Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
+- **承载子模块解析修复**：`_resolve_carrier` 先整体 `import_module(key)`，修复 `lxml.etree` /
+  `urllib.request` 等父包未暴露子模块属性导致漏打点；damn-vulnerable-flask-app `/xml` XXE 动态 confirmed
+  （`lxml.etree.fromstring`，track_b=1，PoC 复验通过）。
 - **预过滤字符串判定修复**：改用 tokenize，仅当整行无代码 token 且在字符串/注释内才丢弃；
   修复多行模板字符串结束行含 `eval(...)` 被误判（damn-vulnerable-flask-app py/code-injection@120 不再被丢）。
   prompt v1.9 明确 `dtd_validation=True`/`no_network=False` 不是 XXE 防护；triage 记忆按 prompt 版本校验，
