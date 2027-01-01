@@ -51,6 +51,11 @@ def _norm_route(path: str) -> str:
     return p or "/"
 
 
+#: 文件级 AST/路由/函数区间缓存：大文件上数百条 Finding 反复解析会导致动态独立发现卡死
+_FILE_ROUTE_CACHE: dict[tuple[str, float], tuple[list[tuple[int, int, str]], dict[str, set]]] = {}
+_EXPECTED_ROUTE_CACHE: dict[tuple[str, float, int], frozenset[tuple[str, str]]] = {}
+
+
 def _expected_routes_for_finding(finding: Finding) -> set[tuple[str, str]]:
     """由 AST 找 Finding 所在函数对应的路由（Flask/FastAPI/Django），用于跨线程归因限定路由。
 
@@ -64,26 +69,41 @@ def _expected_routes_for_finding(finding: Finding) -> set[tuple[str, str]]:
         if not fp.is_file() or not finding.location:
             return set()
         line = int(finding.location.start_line or 0)
-        tree = _ast.parse(fp.read_text(encoding="utf-8", errors="ignore"))
+        mtime = fp.stat().st_mtime
+        ckey = (str(fp.resolve()), mtime, line)
+        cached = _EXPECTED_ROUTE_CACHE.get(ckey)
+        if cached is not None:
+            return set(cached)
+        fkey = (str(fp.resolve()), mtime)
+        info = _FILE_ROUTE_CACHE.get(fkey)
+        if info is None:
+            tree = _ast.parse(fp.read_text(encoding="utf-8", errors="ignore"))
+            spans: list[tuple[int, int, str]] = []
+            for node in _ast.walk(tree):
+                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    end = getattr(node, "end_lineno", None) or node.lineno
+                    spans.append((node.lineno, end, node.name))
+            by_func: dict[str, set] = {}
+            for r in RouteExtractor().extract_from_file(fp):
+                methods = [str(m).upper() for m in (r.http_methods or ["GET"])]
+                for m in methods:
+                    by_func.setdefault(r.handler_function, set()).add((_norm_route(r.path), m))
+            info = (spans, by_func)
+            if len(_FILE_ROUTE_CACHE) > 64:
+                _FILE_ROUTE_CACHE.clear()
+            _FILE_ROUTE_CACHE[fkey] = info
+        spans, by_func = info
         func_name = ""
         best_span = 10**9
-        for node in _ast.walk(tree):
-            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                end = getattr(node, "end_lineno", None) or node.lineno
-                if node.lineno <= line <= end and (end - node.lineno) < best_span:
-                    best_span = end - node.lineno
-                    func_name = node.name
-        if not func_name:
-            return set()
-        routes = RouteExtractor().extract_from_file(fp)
-        out: set[tuple[str, str]] = set()
-        for r in routes:
-            if r.handler_function != func_name:
-                continue
-            methods = [str(m).upper() for m in (r.http_methods or ["GET"])]
-            for m in methods:
-                out.add((_norm_route(r.path), m))
-        return out
+        for start, end, name in spans:
+            if start <= line <= end and (end - start) < best_span:
+                best_span = end - start
+                func_name = name
+        result = frozenset(by_func.get(func_name, set())) if func_name else frozenset()
+        if len(_EXPECTED_ROUTE_CACHE) > 4096:
+            _EXPECTED_ROUTE_CACHE.clear()
+        _EXPECTED_ROUTE_CACHE[ckey] = result
+        return set(result)
     except Exception:  # noqa: BLE001
         return set()
 

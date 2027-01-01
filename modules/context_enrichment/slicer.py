@@ -29,6 +29,12 @@ from modules.context_enrichment.ast_extractor import parse_source
 
 logger = logging.getLogger("opensoft_detect.context_enrichment.slicer")
 
+#: 同一文件解析结果缓存（路径, mtime, max_func_lines）→ (行, AST, 函数信息)。
+#: 大文件（上万行）有数百条告警时，逐条重解析/重收集是 O(N²) 级开销。
+_FILE_CACHE: dict[tuple[str, float, int], tuple[list[str], ast.Module, list["_FuncInfo"]]] = {}
+#: 跨文件函数文本索引缓存（search_roots 元组 → {函数名: 文本}）。
+_CROSS_INDEX_CACHE: dict[tuple[str, ...], dict[str, str]] = {}
+
 #: 硬性上限
 MAX_FUNC_LINES: int = 100
 MAX_STEPS: int = 8
@@ -114,14 +120,25 @@ class CodeSlicer:
         if not path.is_file():
             logger.warning("切片跳过：源文件不存在 %s", path)
             return empty
-        lines: Optional[list[str]] = _read_lines(path)
-        if lines is None:
-            return empty
-        tree = parse_source(path)
-        if tree is None:
-            return empty
-
-        funcs: list[_FuncInfo] = self._collect_funcs(tree, lines)
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        ckey = (str(path.resolve()), mtime, self.max_func_lines)
+        cached = _FILE_CACHE.get(ckey)
+        if cached is not None:
+            lines, tree, funcs = cached
+        else:
+            lines: Optional[list[str]] = _read_lines(path)
+            if lines is None:
+                return empty
+            tree = parse_source(path)
+            if tree is None:
+                return empty
+            funcs = self._collect_funcs(tree, lines)
+            if len(_FILE_CACHE) > 128:
+                _FILE_CACHE.clear()
+            _FILE_CACHE[ckey] = (lines, tree, funcs)
         sink_line: int = finding.location.start_line
         enclosing = _enclosing(funcs, sink_line)
         if enclosing is None:
@@ -178,27 +195,36 @@ class CodeSlicer:
         if name in self._cross_cache:
             txt = self._cross_cache[name]
         else:
-            txt = None
-            for root in self.search_roots:
-                if not root.is_dir():
-                    continue
-                for p in root.rglob("*.py"):
-                    posix = p.as_posix()
-                    if any(seg in posix for seg in ("venv", "node_modules", ".git", "__pycache__")):
+            rkey = tuple(str(r.resolve()) for r in self.search_roots)
+            index = _CROSS_INDEX_CACHE.get(rkey)
+            if index is None:
+                # 一次扫描建全量索引，避免每个被调函数名都重读大文件（曾致单条富化 ~15s）
+                index = {}
+                for root in self.search_roots:
+                    if not root.is_dir():
                         continue
-                    try:
-                        lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-                    except OSError:
-                        continue
-                    for i, ln in enumerate(lines):
-                        if ln.lstrip().startswith(f"def {name}("):
-                            seg = lines[i:i + self.max_func_lines]
-                            txt = "\n".join(seg)
-                            break
-                    if txt:
-                        break
-                if txt:
-                    break
+                    for p in root.rglob("*.py"):
+                        posix = p.as_posix()
+                        if any(seg in posix for seg in ("venv", "node_modules", ".git", "__pycache__")):
+                            continue
+                        try:
+                            lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                        except OSError:
+                            continue
+                        for i, ln in enumerate(lines):
+                            stripped = ln.lstrip()
+                            if stripped.startswith("def "):
+                                fname = stripped[4:].split("(", 1)[0].strip()
+                                if fname and fname not in index:
+                                    index[fname] = "\n".join(lines[i:i + self.max_func_lines])
+                            elif stripped.startswith("async def "):
+                                fname = stripped[10:].split("(", 1)[0].strip()
+                                if fname and fname not in index:
+                                    index[fname] = "\n".join(lines[i:i + self.max_func_lines])
+                if len(_CROSS_INDEX_CACHE) > 32:
+                    _CROSS_INDEX_CACHE.clear()
+                _CROSS_INDEX_CACHE[rkey] = index
+            txt = index.get(name)
             self._cross_cache[name] = txt
         if not txt:
             return None
@@ -277,6 +303,13 @@ class CodeSlicer:
         :return: 函数信息列表。
         """
         out: list[_FuncInfo] = []
+        # 一次性构建 节点→所属类名 映射，避免每个函数都全树遍历拼 qualname（O(N²)）
+        class_of: dict[int, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for child in node.body:
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        class_of[id(child)] = node.name
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -285,7 +318,8 @@ class CodeSlicer:
             body: list[str] = lines[start - 1:min(end, start - 1 + self.max_func_lines)]
             if end - start + 1 > self.max_func_lines:
                 body.append(_TRUNC_MARK)
-            qualname: str = _qualname(node, tree)
+            cls = class_of.get(id(node))
+            qualname: str = f"{cls}.{node.name}" if cls else node.name
             out.append(_FuncInfo(node=node, qualname=qualname,
                                  start=start, end=end, text="\n".join(body)))
         return out

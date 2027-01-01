@@ -43,6 +43,25 @@ from modules.llm_analysis.prefilter import DropReport, Prefilter
 logger = logging.getLogger("opensoft_detect.llm_analysis")
 
 
+#: LLM 研判优先级（越大工程越需要先研判能动态验证的高危类别）
+_LLM_PRIORITY_CATS: dict[str, int] = {
+    "cmd_injection": 0, "sql_injection": 0, "code_injection": 0,
+    "deserialization": 0, "ssrf": 0, "path_traversal": 0,
+    "ssti": 0, "xxe": 0, "xss": 0, "open_redirect": 0,
+    "weak_hash": 1,
+    "log_injection": 3, "sensitive_data_exposure": 3, "debug_exposure": 3,
+}
+
+
+def _llm_priority(f: Finding) -> tuple[int, int, int]:
+    """LLM triage 队列排序键（越小越优先）。"""
+    cat = str(f.category or "")
+    sev = str(getattr(f.severity, "value", f.severity) or "").lower()
+    sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(sev, 4)
+    weak = 2 if str(f.metadata.get("finding_kind") or "") == "weakness" else 0
+    return (_LLM_PRIORITY_CATS.get(cat, 2), weak, sev_rank)
+
+
 def run(enriched_path: Path, config: Config) -> Path:
     """执行模块3 LLM 误报研判。
 
@@ -136,6 +155,23 @@ def run(enriched_path: Path, config: Config) -> Path:
     # ---- 2) LLM 研判（线程池并发；共享熔断状态用锁保护）----
     # 性能：串行时每次调用 20-40s（推理模型更久），15 条即 5-10 分钟；
     # 并发度由 OPENSOFT_LLM_CONCURRENCY 控制（默认 3）。
+    # 大工程（数百条告警，如 CodeQL 在单文件上大量 log-injection/stack-trace）逐条研判
+    # 成本不可控：按类别/严重度优先，超出预算的保持 unverified 低置信（仍可被动态验证）。
+    try:
+        triage_max: int = int(os.environ.get("OPENSOFT_LLM_TRIAGE_MAX") or 120)
+    except ValueError:
+        triage_max = 120
+    if triage_max > 0 and len(llm_queue) > triage_max:
+        llm_queue.sort(key=_llm_priority)
+        overflow = llm_queue[triage_max:]
+        llm_queue = llm_queue[:triage_max]
+        for f in overflow:
+            f.status = VulnerabilityStatus.UNVERIFIED
+            f.confidence = ConfidenceLevel.LOW
+            f.metadata.setdefault("llm", {})["skipped"] = "llm_queue_budget"
+        logger.warning("LLM 研判预算：%d 条待研判超出上限 %d，其余 %d 条保留 unverified 低置信"
+                       "（OPENSOFT_LLM_TRIAGE_MAX）", len(llm_queue) + len(overflow),
+                       triage_max, len(overflow))
     if llm_queue:
         import threading
         from concurrent.futures import ThreadPoolExecutor

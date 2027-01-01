@@ -68,6 +68,15 @@
   `TestClient` 等非目标 HTTP 客户端自身调用，避免把探针请求误判为 SSRF；库内证据的
   路由处理函数回退仅限 DB 执行类 sink）；URL 类参数值确保带 `http://` 前缀；
   表单回退后统一记录 `kind=form` 使 PoC 单请求复验一致。
+- **大工程全流程成本控制（自动可跑完）**：模块2 向量检索预算 `OPENSOFT_ENRICH_RAG_MAX`（默认 120，
+  按类别/严重度优先，其余仍做廉价 AST 富化）；模块3 LLM triage 队列预算 `OPENSOFT_LLM_TRIAGE_MAX`
+  （默认 120，超出保留 unverified 低置信）；动态候选过滤非运行时类别与全部 weakness、按优先级上限
+  `OPENSOFT_DYNAMIC_MAX_CANDIDATES`（默认 60）；`pip-audit` 超时 `OPENSOFT_PIP_AUDIT_TIMEOUT`（默认 90s）
+  超时回退 OSV；项目镜像供给超时默认 120s（`OPENSOFT_PROVISION_TIMEOUT`）且日志流不再阻塞超时止损。
+  性能修复：代码切片按文件缓存 AST/函数集、跨文件函数索引一次构建（大文件单条富化 15s→毫秒级）；
+  预过滤 tokenize 结果按文件缓存；证据路由查找 AST/路由缓存（修复动态独立发现去重卡死）。
+  实测 HexStrike AI 全流程（`main.py --attempt-dynamic`）自动跑通：`py/command-line-injection@6877`
+  动态 confirmed（POST `/api/tools/nmap` → `subprocess.Popen(shell=True)`，`track_b=39`），PoC 复验 passed。
 - **Flask 注入类动态验证增强**：非 GET 请求表单返回 4xx/5xx 时自动回退 JSON 通用载荷
   （`target/host/domain/url/cmd/command/additional_args` 等，记录 JSON 请求供 PoC 复验）；
   Flask 探针运行依赖补 `requests`；动态独立发现不再把 `weak_hash` 当作漏洞产出（密码学弱点静态/策略即可），

@@ -65,6 +65,9 @@ class Prefilter:
         self._root = config.target.resolve() if config.target else None
         # 行级源码缓存（文件 -> 行列表），避免重复读盘
         self._lines_cache: dict[str, list[str]] = {}
+        # tokenize 结果缓存（文件 -> (字符串覆盖行, 代码 token 行)），
+        # 避免大文件上几百条告警逐条重跑 tokenize（曾致预过滤卡顿数分钟）
+        self._token_cache: dict[str, Optional[tuple[set[int], set[int]]]] = {}
 
     def apply(self, findings: list[Finding]) -> tuple[list[Finding], list[DropReport]]:
         """逐条预过滤。
@@ -180,32 +183,30 @@ class Prefilter:
         damn-vulnerable-flask-app 的 py/code-injection@120 被误丢）。现在只在该行
         没有任何代码 token（仅 STRING/COMMENT/NL 等）且被字符串 token 覆盖时才返回 True。
         """
-        import io
-        import tokenize
-        try:
-            src = Path(file_path).read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+        if file_path not in self._token_cache:
+            import io
+            import tokenize
+            info: Optional[tuple[set[int], set[int]]] = None
+            try:
+                src = Path(file_path).read_text(encoding="utf-8", errors="ignore")
+                toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+                string_lines: set[int] = set()
+                code_lines: set[int] = set()
+                code_types = (tokenize.NAME, tokenize.NUMBER, tokenize.OP)
+                for tok in toks:
+                    if tok.type == tokenize.STRING:
+                        string_lines.update(range(tok.start[0], tok.end[0] + 1))
+                    elif tok.type in code_types:
+                        code_lines.update(range(tok.start[0], tok.end[0] + 1))
+                info = (string_lines, code_lines)
+            except (OSError, tokenize.TokenError, IndentationError, SyntaxError):
+                info = None
+            self._token_cache[file_path] = info
+        info = self._token_cache[file_path]
+        if info is None:
             return False
-        try:
-            toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
-        except (tokenize.TokenError, IndentationError, SyntaxError):
-            return False
-        covered = False
-        for tok in toks:
-            if tok.type == tokenize.STRING and tok.start[0] <= line_no <= tok.end[0]:
-                covered = True
-                break
-        if not covered:
-            return False
-        code_types = {
-            tokenize.NAME, tokenize.NUMBER, tokenize.OP, tokenize.STRING,
-        }
-        for tok in toks:
-            if tok.type == tokenize.STRING:
-                continue
-            if tok.start[0] <= line_no <= tok.end[0] and tok.type in code_types:
-                return False
-        return True
+        string_lines, code_lines = info
+        return line_no in string_lines and line_no not in code_lines
 
     def _is_safe_sql_pattern(self, finding: Finding) -> bool:
         """判断是否参数化查询等已知安全模式。

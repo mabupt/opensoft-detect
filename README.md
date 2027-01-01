@@ -46,9 +46,9 @@ CSRF / 存储型 XSS / 敏感信息等属于架构边界，不靠窄规则硬凑
 **动态 confirmed 5 条**（4 条 SSRF：静态 `py/partial-ssrf` 证据归因 + 3 条动态独立 SSRF，
 POST `/api/probe` 与 `/api/detect/*` 的用户可控 `base_url` 到达 `httpx.AsyncClient` 请求，
 `track_b=1~6`；另有 `py/weak-sensitive-data-hashing` weak_hash，属策略型辅助项），
-**5/5 单请求 PoC 复验通过**；HexStrike AI（17.6k★，Flask）`py/command-line-injection@6877`
-**动态 confirmed**（定向验证 CodeQL 给出的 2 条命令注入候选：POST `/api/tools/nmap` 的 `target`
-进入 `subprocess.Popen(shell=True)`，`track_b>0`），单请求 PoC 复验 passed；
+**5/5 单请求 PoC 复验通过**；HexStrike AI（17.6k★，Flask）全流程 `main.py --attempt-dynamic` 自动跑通：
+`py/command-line-injection@6877` **动态 confirmed**（POST `/api/tools/nmap` 的 `target`
+进入 `subprocess.Popen(shell=True)`，`track_b=39`），单请求 PoC 复验 passed；
 CloakBrowser-Manager、pdfctx 的探针因运行时强依赖（KasmVNC 启动校验 / 需要状态对象的
 `create_app(lib)` 工厂）归类 `env_incompatible`，不伪造 confirmed。
 

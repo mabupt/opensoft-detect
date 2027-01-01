@@ -380,7 +380,7 @@ class Config:
 
     # 自动供给的"止损"防线：依赖条目过多 或 构建超时 → 立即放弃（不硬等）
     dynamic_provision_max_deps: int = 80     # 依赖条目上限（超过视为过重工程）
-    dynamic_provision_timeout: int = 420     # 单次供给构建超时（秒）
+    dynamic_provision_timeout: int = 120     # 单次供给构建超时（秒；超时退回基础镜像）
 
     paths: PathsConfig = field(default_factory=PathsConfig)
     qdrant: QdrantConfig = field(default_factory=QdrantConfig)
@@ -424,6 +424,8 @@ class ConfigLoader:
             include_excluded=bool(getattr(args, "include_excluded", False)),
             scan_dirs=list(getattr(args, "scan_dirs", None) or []),
             log_level=getattr(args, "log_level", "INFO"),
+            dynamic_provision_timeout=int(
+                os.environ.get("OPENSOFT_PROVISION_TIMEOUT") or 120),
         )
 
     @staticmethod

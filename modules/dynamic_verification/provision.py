@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -192,12 +193,19 @@ def ensure_project_image(target: Path, config: Config) -> Optional[str]:
         c = client.containers.run(_BASE_IMAGE, ["/bin/sh", "-c", cmd],
                                   mounts=mounts, detach=True, working_dir=workdir,
                                   mem_limit="2g")
-        out = b""
-        try:
-            for chunk in c.logs(stream=True, follow=True):
-                out += chunk
-        except Exception:  # noqa: BLE001
-            pass
+        # 日志流放独立线程，避免阻塞 c.wait(timeout=...) 使止损闸失效
+        log_chunks: list[bytes] = []
+
+        def _pump_logs() -> None:
+            try:
+                for chunk in c.logs(stream=True, follow=True):
+                    if chunk:
+                        log_chunks.append(chunk)
+            except Exception:  # noqa: BLE001 - 容器结束/回收即退出
+                return
+
+        pump = threading.Thread(target=_pump_logs, daemon=True)
+        pump.start()
         # 止损闸 2：构建超时立即中止（不强等，避免浪费时间）
         timeout_s = int(getattr(config, "dynamic_provision_timeout", 420))
         try:
@@ -211,7 +219,8 @@ def ensure_project_image(target: Path, config: Config) -> Optional[str]:
             except Exception:  # noqa: BLE001
                 pass
             return None
-        text = out.decode("utf-8", "replace")
+        pump.join(timeout=3)
+        text = b"".join(log_chunks).decode("utf-8", "replace")
         if rc != 0 or "PROVISION_DONE" not in text:
             logger.warning("项目镜像构建未完成（rc=%s），退回基础镜像。尾部：%s",
                            rc, text[-300:])

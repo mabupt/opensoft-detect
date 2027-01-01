@@ -17,6 +17,7 @@ Qdrant 不可达时步骤 3/4 整体降级（打一次 warning），切片与路
 from __future__ import annotations
 
 import logging
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,25 @@ logger = logging.getLogger("opensoft_detect.context_enrichment")
 #: 依赖使用点扫描时的 import 行匹配（from X import / import X）
 _IMPORT_FROM_RE = re.compile(r"^\s*from\s+(?P<mod>[\w\.]+)\s+import\b")
 _IMPORT_RE = re.compile(r"^\s*import\s+(?P<mods>[\w\.\s,]+)")
+
+
+#: 向量检索优先级：可动态验证/高危类别优先，日志/敏感信息类等审计告警靠后
+_RAG_PRIORITY_CATS: dict[str, int] = {
+    "cmd_injection": 0, "sql_injection": 0, "code_injection": 0,
+    "deserialization": 0, "ssrf": 0, "path_traversal": 0,
+    "ssti": 0, "xxe": 0, "xss": 0, "open_redirect": 0,
+    "weak_hash": 1,
+    "log_injection": 3, "sensitive_data_exposure": 3, "debug_exposure": 3,
+}
+
+
+def _rag_priority(f: Finding) -> tuple[int, int, int]:
+    """大工程向量检索排序键（越小越优先）。"""
+    cat = str(f.category or "")
+    sev = str(getattr(f.severity, "value", f.severity) or "").lower()
+    sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(sev, 4)
+    weak = 2 if str(f.metadata.get("finding_kind") or "") == "weakness" else 0
+    return (_RAG_PRIORITY_CATS.get(cat, 2), weak, sev_rank)
 
 
 def run(findings_path: Path, manifest_path: Path, config: Config) -> Path:
@@ -59,6 +79,18 @@ def run(findings_path: Path, manifest_path: Path, config: Config) -> Path:
     # 路由提取器按文件缓存，避免重复解析
     route_extractor = RouteExtractor()
     route_cache: dict[str, list[RouteInfo]] = {}
+
+    # 向量检索预算：大工程（数百条告警）逐条嵌入+检索会拖到十几分钟；按类别/严重度
+    # 优先保留高价值 Finding 的检索，其余仍做 AST 切片/路由/同文件等廉价富化。
+    try:
+        rag_max: int = int(os.environ.get("OPENSOFT_ENRICH_RAG_MAX") or 120)
+    except ValueError:
+        rag_max = 120
+    rag_ids: Optional[set[int]] = None
+    if rag_max > 0 and len(findings) > rag_max:
+        rag_ids = {id(f) for f in sorted(findings, key=_rag_priority)[:rag_max]}
+        logger.info("向量检索预算：%d 条 Finding 中优先检索 %d 条（OPENSOFT_ENRICH_RAG_MAX）",
+                    len(findings), rag_max)
 
     enriched: list[Finding] = []
     vector_ok: bool = store is not None   # 向量检索可用性（嵌入失败后整体降级，不再逐条报错）
@@ -91,13 +123,16 @@ def run(findings_path: Path, manifest_path: Path, config: Config) -> Path:
             # 依赖漏洞（pip_audit）在模块3 走事实性直判、不送 LLM，无需向量检索：
             # pygoat 上 387 条依赖 × 嵌入+检索曾占模块2 绝大部分耗时（~24s）。
             if vector_ok and finding.tool != ToolName.PIP_AUDIT:
-                try:
-                    _enrich_vector_hits(finding, store, config)
-                except Exception as exc:  # noqa: BLE001
-                    vector_ok = False
-                    logger.warning("向量检索整体降级（后续 Finding 跳过）：%s", exc)
-                if store._embed_failed:
-                    vector_ok = False
+                if rag_ids is not None and id(finding) not in rag_ids:
+                    finding.metadata["enrichment"]["rag_skipped"] = "budget"
+                else:
+                    try:
+                        _enrich_vector_hits(finding, store, config)
+                    except Exception as exc:  # noqa: BLE001
+                        vector_ok = False
+                        logger.warning("向量检索整体降级（后续 Finding 跳过）：%s", exc)
+                    if store._embed_failed:
+                        vector_ok = False
         enriched.append(finding)
 
     out_path: Path = config.paths.default_enriched_path

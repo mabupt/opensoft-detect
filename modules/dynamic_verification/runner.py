@@ -818,8 +818,30 @@ def _run_feedback_loop(candidates: list[Finding], results: list[dict[str, Any]],
 # 候选筛选 / KB 闭环
 # ---------------------------------------------------------------------------
 
+#: 不做运行时探针的类别（非污点/策略驱动，或审计类噪声；静态/报告仍保留）
+_DYNAMIC_SKIP_CATS: frozenset[str] = frozenset({
+    "log_injection", "sensitive_data_exposure", "hardcoded_secret",
+    "weak_crypto", "insecure_random", "debug_exposure",
+    "redos", "polynomial_redos",
+})
+_DYNAMIC_PRIORITY_CATS: dict[str, int] = {
+    "cmd_injection": 0, "sql_injection": 0, "code_injection": 0,
+    "deserialization": 0, "ssrf": 0, "path_traversal": 0,
+    "ssti": 0, "xxe": 0, "xss": 0, "open_redirect": 0,
+    "weak_hash": 1,
+}
+
+
+def _dynamic_candidate_rank(f: Finding) -> tuple[int, int, str]:
+    """动态候选排序键（越小越优先）。"""
+    cat = str(f.category or "")
+    sev = str(getattr(f.severity, "value", f.severity) or "").lower()
+    sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(sev, 4)
+    return (_DYNAMIC_PRIORITY_CATS.get(cat, 2), sev_rank, f.rule_id)
+
+
 def select_candidates(findings: list[Finding]) -> list[Finding]:
-    """筛出值得动态验证的候选。"""
+    """筛出值得动态验证的候选（过滤非运行时类别/弱点提示，并按优先级设上限）。"""
     out: list[Finding] = []
     for f in findings:
         if f.tool == ToolName.PIP_AUDIT:
@@ -830,7 +852,20 @@ def select_candidates(findings: list[Finding]) -> list[Finding]:
             continue
         if not f.file_path or not f.location:
             continue
+        cat = str(f.category or "")
+        if cat in _DYNAMIC_SKIP_CATS:
+            continue
+        # 弱点/审计提示（Bandit B404/B603/except-pass 等）是静态审计提示，不做运行时探针
+        if str(f.metadata.get("finding_kind") or "") == "weakness":
+            continue
         out.append(f)
+    try:
+        cap: int = int(os.environ.get("OPENSOFT_DYNAMIC_MAX_CANDIDATES") or 60)
+    except ValueError:
+        cap = 60
+    if cap > 0 and len(out) > cap:
+        out.sort(key=_dynamic_candidate_rank)
+        out = out[:cap]
     return out
 
 

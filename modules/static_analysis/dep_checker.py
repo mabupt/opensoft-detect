@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import urllib.request
 from pathlib import Path
@@ -203,7 +204,11 @@ class DepChecker(AnalyzerBase):
             "--format", "json",
             "--progress-spinner", "off",
         ]
-        code, out, err = run_subprocess(cmd, timeout=300)
+        try:
+            audit_timeout = max(15, int(os.environ.get("OPENSOFT_PIP_AUDIT_TIMEOUT") or 90))
+        except ValueError:
+            audit_timeout = 90
+        code, out, err = run_subprocess(cmd, timeout=audit_timeout)
         # pip-audit 检出漏洞时退出码为 1（0=无漏洞），两者都算命令成功
         if code not in (0, 1):
             _json_cache_save(cache_file, {"failed": True, "error": f"rc={code}: {err[:300]}"})
