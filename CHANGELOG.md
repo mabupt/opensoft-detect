@@ -77,6 +77,10 @@
 - **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
   自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
   Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
+- **预过滤字符串判定修复**：改用 tokenize，仅当整行无代码 token 且在字符串/注释内才丢弃；
+  修复多行模板字符串结束行含 `eval(...)` 被误判（damn-vulnerable-flask-app py/code-injection@120 不再被丢）。
+  prompt v1.9 明确 `dtd_validation=True`/`no_network=False` 不是 XXE 防护；triage 记忆按 prompt 版本校验，
+  旧版本缓存不再盲用。dvfa 重跑：code_injection 动态 confirmed（track_b=1，PoC 复验通过），XXE 重新判 TP。
 - **Flask DAST 补齐认证与包加载**：session 键自动注入、`flask_login` 绕过、包 `__init__.py` 导入、
   `app.run` 屏蔽；最小带 session 的反射 XSS 样例全链路 `dast/reflected-xss` confirmed 且 PoC 复验通过。
 - **Flask 探针屏蔽 import 期 `app.run()`**：部分脚本式工程在模块级直接起服务，导入探针会卡住/报错；

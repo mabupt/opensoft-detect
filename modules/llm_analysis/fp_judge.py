@@ -35,7 +35,7 @@ from modules.llm_analysis.knowledge_base import VulnerabilityKB
 logger = logging.getLogger("opensoft_detect.llm_analysis.judge")
 
 #: Prompt 版本号（嵌入 prompt 便于追踪与迭代）
-PROMPT_VERSION: str = "1.8"
+PROMPT_VERSION: str = "1.9"
 
 #: Few-shot 双例（真实案例）：一个真漏洞 + 一个"有守卫的误报"，
 #: 让模型对"跨文件守卫"这种静态易误报的情形有一致判据（可用 use_few_shot=False 关闭做 A/B）。
@@ -218,7 +218,10 @@ class FalsePositiveJudge:
             "初始化脚本或测试种子数据中，也应判 true_positive；只有明确为占位符/示例值"
             "（如 `changeme`、`<your-key>`、`example`）或完全无使用点时才能判 false_positive。\n"
             "- **false_positive 必须 confidence=high**：如果对结论没有把握，请输出 uncertain + "
-            "medium/low，不要用 false_positive 表达不确定性。"
+            "medium/low，不要用 false_positive 表达不确定性。\n"
+            "- **XXE**：`XMLParser(dtd_validation=True)` / `no_network=False` / `resolve_entities=True` 都**不是**有效防护"
+            "（DTD 校验与外部实体解析可同时启用）；只有 `defusedxml`、`resolve_entities=False`、"
+            "`FEATURE_SECURE_PROCESSING` 等明确禁用外部实体才算消毒，否则应判 true_positive。"
             + (f"\n\n{FEW_SHOT_EXAMPLES}" if self.use_few_shot else "")
         )
 

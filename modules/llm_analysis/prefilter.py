@@ -173,39 +173,40 @@ class Prefilter:
         return self._inside_string_literal(finding.file_path, line_no)
 
     def _inside_string_literal(self, file_path: str, line_no: int) -> bool:
-        """用 ast 判断 line_no 是否落在**文档字符串/多行字符串**内部。
+        """用 tokenize 判断 line_no 是否**整行都处在字符串/注释内**（无真实代码）。
 
-        注意（2.0 修复）：旧实现把"该行上任意字符串常量"都算命中——单行字面量
-        （如 ``parseString(..., 'utf-8')``、``set_cookie('userid', ...)``）会把真实
-        代码行误判为"在字符串内"，导致告警被预过滤静默丢弃（pygoat 上误丢 10 条
-        含 xxe/path-injection 的真实告警）。现在只认两类：
-        1. 独立字符串语句（docstring / 模块级字符串）；
-        2. 跨多行的字符串常量（大段模板等）。
-
-        :param file_path: 源文件路径。
-        :param line_no: 命中行号。
-        :return: True 表示确实落在字符串字面量内部。
+        旧实现按 AST 多行字符串常量的起止行判断，会把「多行模板字符串结束行 + 同一行
+        还有 eval(...) 调用」这类真实代码行误判为字符串内部并静默丢弃（实测导致
+        damn-vulnerable-flask-app 的 py/code-injection@120 被误丢）。现在只在该行
+        没有任何代码 token（仅 STRING/COMMENT/NL 等）且被字符串 token 覆盖时才返回 True。
         """
-        tree = self._parse_ast(file_path)
-        if tree is None:
+        import io
+        import tokenize
+        try:
+            src = Path(file_path).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
             return False
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+        try:
+            toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            return False
+        covered = False
+        for tok in toks:
+            if tok.type == tokenize.STRING and tok.start[0] <= line_no <= tok.end[0]:
+                covered = True
+                break
+        if not covered:
+            return False
+        code_types = {
+            tokenize.NAME, tokenize.NUMBER, tokenize.OP, tokenize.STRING,
+        }
+        for tok in toks:
+            if tok.type == tokenize.STRING:
                 continue
-            s, e = getattr(node, "lineno", 0), getattr(node, "end_lineno", 0)
-            if not s or not e or not (s <= line_no <= e):
-                continue
-            if e > s:
-                return True          # 多行字符串常量
-        # 单行：仅当其是独立字符串语句（docstring）时才算
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) \
-                    and isinstance(node.value.value, str):
-                if getattr(node, "lineno", 0) <= line_no <= getattr(node, "end_lineno", 0):
-                    return True
-        return False
+            if tok.start[0] <= line_no <= tok.end[0] and tok.type in code_types:
+                return False
+        return True
 
-    # ---- 3) 已知安全模式 ----
     def _is_safe_sql_pattern(self, finding: Finding) -> bool:
         """判断是否参数化查询等已知安全模式。
 

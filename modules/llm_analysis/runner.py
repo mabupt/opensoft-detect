@@ -36,7 +36,7 @@ from typing import Any, Optional
 from config import Config
 from models import (ConfidenceLevel, Finding, ToolName, VulnerabilityStatus)
 from modules.llm_analysis.client import LLMClient
-from modules.llm_analysis.fp_judge import FalsePositiveJudge
+from modules.llm_analysis.fp_judge import PROMPT_VERSION, FalsePositiveJudge
 from modules.llm_analysis.knowledge_base import VulnerabilityKB
 from modules.llm_analysis.prefilter import DropReport, Prefilter
 
@@ -118,7 +118,7 @@ def run(enriched_path: Path, config: Config) -> Path:
         # 路由2.5：triage 记忆命中（同规则 + 同代码模式的历史结论）→ 直接复用
         if triage_memory is not None:
             hit = triage_memory.get_triage(AgentMemory.triage_signature(finding))
-            if hit:
+            if hit and str(hit.get("prompt_version") or "") == PROMPT_VERSION:
                 _apply_triage_memory(finding, hit)
                 _apply_fp_review_policy(finding)
                 routing["memory_hit"] += 1

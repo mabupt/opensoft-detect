@@ -1997,7 +1997,7 @@ class EntryDriver:
                 .replace("@@COOKIES@@", json.dumps(cookies))
                 .replace("@@JSON_BODY@@", json.dumps(json_body))
                 .replace("@@REQ_KEYS@@", json.dumps(req_keys))
-                .replace("@@SESSION_KEYS@@", json.dumps(session_keys))
+                .replace("@@SESSION_KEYS@@", repr(session_keys))
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
@@ -2168,7 +2168,7 @@ class EntryDriver:
         return (_FLASK_DAST_TEMPLATE
                 .replace("@@ROOT@@", json.dumps(cont_root))
                 .replace("@@APPFILE@@", json.dumps(cont_app))
-                .replace("@@SESSION_KEYS@@", json.dumps(session_keys))
+                .replace("@@SESSION_KEYS@@", repr(session_keys))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
     @staticmethod
