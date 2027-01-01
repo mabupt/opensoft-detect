@@ -729,6 +729,19 @@ def check_key_functions() -> list[str]:
            and Config().dynamic_provision_timeout == 120,
            "供给超时环境变量/默认值异常")
 
+    from types import SimpleNamespace as _NS
+    from modules.context_enrichment.runner import _enrich_routes
+    _rf = Finding(id="smoke-route", tool=ToolName.CODEQL, rule_id="r", message="m",
+                  file_path="a.py", severity=Severity.HIGH,
+                  location=Location(file_path="a.py", start_line=1, end_line=1),
+                  metadata={})
+    _routes = [_NS(http_methods=["GET"], path=f"/p{i}", handler_function=f"h{i}")
+               for i in range(50)]
+    _enrich_routes(_rf, None, {Path("a.py"): _routes})
+    expect(len(_rf.metadata.get("route_summary") or []) == 30
+           and _rf.metadata.get("route_total") == 50,
+           "路由摘要上限/总数统计异常")
+
     print(f"[smoke] 关键函数断言：{total - len(failures)}/{total} 通过")
     return failures
 

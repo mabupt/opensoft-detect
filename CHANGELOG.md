@@ -77,6 +77,10 @@
   预过滤 tokenize 结果按文件缓存；证据路由查找 AST/路由缓存（修复动态独立发现去重卡死）。
   实测 HexStrike AI 全流程（`main.py --attempt-dynamic`）自动跑通：`py/command-line-injection@6877`
   动态 confirmed（POST `/api/tools/nmap` → `subprocess.Popen(shell=True)`，`track_b=39`），PoC 复验 passed。
+- **动态/富化再提速**：`route_summary` 上限 `OPENSOFT_ROUTE_SUMMARY_MAX`（默认 30，减少大工程
+  LLM 提示词膨胀，`route_total` 保留总数）；单轮动态验证内按探针脚本内容哈希缓存执行结果
+  （多候选生成相同探针时只跑一次，HexStrike 20 候选 → 5 个唯一探针）；pip-audit 超时/供给失败
+  写入短 TTL 负缓存（1 小时），避免重复重跑白等。smoke 断言 78→79。
 - **Flask 注入类动态验证增强**：非 GET 请求表单返回 4xx/5xx 时自动回退 JSON 通用载荷
   （`target/host/domain/url/cmd/command/additional_args` 等，记录 JSON 请求供 PoC 复验）；
   Flask 探针运行依赖补 `requests`；动态独立发现不再把 `weak_hash` 当作漏洞产出（密码学弱点静态/策略即可），

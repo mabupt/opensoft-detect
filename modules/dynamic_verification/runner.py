@@ -38,6 +38,11 @@ from modules.dynamic_verification.sandbox import DockerExecutor, decide_deployme
 
 logger = logging.getLogger("opensoft_detect.dynamic_verification")
 
+#: 单轮动态验证内的探针结果缓存（同一探针脚本只跑一次；大工程多个候选常生成相同脚本）
+_PROBE_CACHE: dict[str, Any] = {}
+_PROBE_LOCKS: dict[str, threading.Lock] = {}
+_PROBE_CACHE_GUARD = threading.Lock()
+
 #: DB 相关规则特征（non_db_only 时跳过数据库类漏洞）
 _DB_HINTS: tuple[str, ...] = ("sql-", "sqlite", "sqli", "nosql", "database")
 
@@ -228,6 +233,8 @@ def run(verified_path: Path, manifest_path: Path, config: Config) -> Path:
     """
     global _LLM_DOWN
     _LLM_DOWN = False          # 每次运行重置 LLM 熔断状态
+    _PROBE_CACHE.clear()
+    _PROBE_LOCKS.clear()
     findings: list[Finding] = _load_findings(verified_path)
     manifest: dict[str, Any] = _load_manifest(manifest_path)
     logger.info("载入 %d 条 Finding 进入动态验证。", len(findings))
@@ -521,15 +528,23 @@ def _handle_one(finding: Finding,
         pip = ["django"]
         timeout = 120
     script_path = scratch / f"probe_{hashlib.sha256(finding.id.encode()).hexdigest()[:12]}.py"
-    try:
-        script_path.write_text(script, encoding="utf-8")
-    except OSError as exc:
-        return {**base, "verdict": "skipped", "skip_reason": "probe_write_failed",
-                "detail": str(exc)}
-
-    res = executor.run_script(config.paths.workspace_root, script_path,
-                              pip_install=pip, timeout=timeout,
-                              protect=[config.target])
+    probe_key = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    with _PROBE_CACHE_GUARD:
+        key_lock = _PROBE_LOCKS.setdefault(probe_key, threading.Lock())
+    with key_lock:
+        cached_res = _PROBE_CACHE.get(probe_key)
+        if cached_res is not None:
+            res = cached_res
+        else:
+            try:
+                script_path.write_text(script, encoding="utf-8")
+            except OSError as exc:
+                return {**base, "verdict": "skipped", "skip_reason": "probe_write_failed",
+                        "detail": str(exc)}
+            res = executor.run_script(config.paths.workspace_root, script_path,
+                                      pip_install=pip, timeout=timeout,
+                                      protect=[config.target])
+            _PROBE_CACHE[probe_key] = res
     stdout = (res.stdout or "") + (res.stderr or "")
     result = EntryDriver.parse_result(stdout)
 

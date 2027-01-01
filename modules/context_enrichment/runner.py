@@ -177,10 +177,16 @@ def _enrich_routes(finding: Finding,
             cache[path] = []
     routes: list[RouteInfo] = cache[path]
     finding.related_routes = routes
-    finding.metadata["route_summary"] = [
-        f"{'|'.join(r.http_methods)} {r.path} -> {r.handler_function}"
-        for r in routes
-    ]
+    try:
+        summary_max: int = int(os.environ.get("OPENSOFT_ROUTE_SUMMARY_MAX") or 30)
+    except ValueError:
+        summary_max = 30
+    summary = [f"{'|'.join(r.http_methods)} {r.path} -> {r.handler_function}"
+               for r in routes]
+    if summary_max > 0 and len(summary) > summary_max:
+        summary = summary[:summary_max]
+    finding.metadata["route_summary"] = summary
+    finding.metadata["route_total"] = len(routes)
 
 
 def _enrich_taint_summary(finding: Finding) -> None:

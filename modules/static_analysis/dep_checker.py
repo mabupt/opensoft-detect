@@ -208,7 +208,13 @@ class DepChecker(AnalyzerBase):
             audit_timeout = max(15, int(os.environ.get("OPENSOFT_PIP_AUDIT_TIMEOUT") or 90))
         except ValueError:
             audit_timeout = 90
-        code, out, err = run_subprocess(cmd, timeout=audit_timeout)
+        try:
+            code, out, err = run_subprocess(cmd, timeout=audit_timeout)
+        except Exception as exc:  # noqa: BLE001 - 超时等：短负缓存，避免下次重跑又白等
+            _json_cache_save(cache_file, {"failed": True,
+                                          "error": f"timeout/error: {str(exc)[:300]}"},
+                             ttl=3600)
+            raise
         # pip-audit 检出漏洞时退出码为 1（0=无漏洞），两者都算命令成功
         if code not in (0, 1):
             _json_cache_save(cache_file, {"failed": True, "error": f"rc={code}: {err[:300]}"})
@@ -308,20 +314,23 @@ def _json_cache_load(path: Path) -> Optional[Any]:
         if not path.is_file():
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
-        if _t.time() - float(data.get("ts", 0)) > _OSV_CACHE_TTL:
+        ttl = float(data.get("ttl") or _OSV_CACHE_TTL)
+        if _t.time() - float(data.get("ts", 0)) > ttl:
             return None
         return data.get("payload")
     except Exception:  # noqa: BLE001
         return None
 
 
-def _json_cache_save(path: Path, payload: Any) -> None:
-    """写入 JSON 缓存（失败忽略）。"""
+def _json_cache_save(path: Path, payload: Any, ttl: Optional[float] = None) -> None:
+    """写入 JSON 缓存（失败忽略）；ttl 为 None 时用默认 TTL。"""
     import time as _t
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"ts": _t.time(), "payload": payload},
-                                   ensure_ascii=False), encoding="utf-8")
+        obj = {"ts": _t.time(), "payload": payload}
+        if ttl is not None:
+            obj["ttl"] = ttl
+        path.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
     except OSError as exc:
         logger.debug("缓存写入失败：%s", exc)
 

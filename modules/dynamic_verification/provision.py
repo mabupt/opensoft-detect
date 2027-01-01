@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -157,6 +159,26 @@ def ensure_project_image(target: Path, config: Config) -> Optional[str]:
         logger.info("目标无 requirements/pyproject/setup.py，跳过自动供给（沿用基础镜像）。")
         return None
 
+    # 失败/超时负缓存：同一依赖镜像 1 小时内不再重复尝试（避免每次重跑都白等 120s）
+    marker = Path(getattr(getattr(config, "paths", None), "output_dir", "output")) \
+        / ".cache" / f"provision_failed_{tag.split('/')[-1].split(':')[0]}.json"
+    try:
+        if marker.is_file():
+            mdata = json.loads(marker.read_text(encoding="utf-8"))
+            if time.time() - float(mdata.get("ts", 0)) < 3600:
+                logger.info("自动供给负缓存命中（1 小时内失败过），跳过构建：%s", tag)
+                return None
+    except Exception:  # noqa: BLE001
+        pass
+
+    def _mark_failed(reason: str) -> None:
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(json.dumps({"ts": time.time(), "reason": reason[:300]},
+                                         ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
     # 止损闸 1：依赖条目过多（如 chainlit 这类重工程）直接放弃，别浪费时间
     dep_count = _dep_count(targets)
     max_deps = int(getattr(config, "dynamic_provision_max_deps", 80))
@@ -218,6 +240,7 @@ def ensure_project_image(target: Path, config: Config) -> Optional[str]:
                 c.remove(force=True)
             except Exception:  # noqa: BLE001
                 pass
+            _mark_failed("timeout")
             return None
         pump.join(timeout=3)
         text = b"".join(log_chunks).decode("utf-8", "replace")
@@ -225,6 +248,7 @@ def ensure_project_image(target: Path, config: Config) -> Optional[str]:
             logger.warning("项目镜像构建未完成（rc=%s），退回基础镜像。尾部：%s",
                            rc, text[-300:])
             c.remove(force=True)
+            _mark_failed(f"rc={rc}")
             return None
         c.commit(repository=tag.split(":")[0], tag="latest")
         c.remove(force=True)
