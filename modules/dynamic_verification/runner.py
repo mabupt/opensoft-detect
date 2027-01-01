@@ -594,6 +594,8 @@ def _handle_one(finding: Finding,
     }
     if _req and isinstance(_req.get("cookies"), dict) and _req.get("cookies"):
         exact_request["cookies"] = dict(_req["cookies"])
+    if _req and isinstance(_req.get("files"), dict) and _req.get("files"):
+        exact_request["files"] = dict(_req["files"])
     rec = {**base, "verdict": verdict, "track_a": a, "track_b": b,
            "policy": p, "policy_used": policy_used,
            "track_a_total": global_a, "track_b_total": global_b,

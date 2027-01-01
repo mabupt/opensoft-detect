@@ -47,7 +47,7 @@ def _is_flask_app_source(text: str) -> bool:
     return False
 
 #: 探针脚本模板（@@FILE@@ 会被替换为应用文件绝对路径；避免 f-string 大括号地狱）
-_FLASK_PROBE_TEMPLATE = r'''import sys, os, base64, json, importlib.util
+_FLASK_PROBE_TEMPLATE = r'''import sys, os, io, base64, json, importlib.util
 
 # ---- 0) 路径 + 先装三层补丁（早于 import 目标代码）----
 WORKSPACE = "/workspace"
@@ -259,10 +259,26 @@ _client = _app.test_client()
 PARAMS = @@PARAMS@@
 COOKIES = @@COOKIES@@
 JSON_BODY = @@JSON_BODY@@
+REQ_KEYS = @@REQ_KEYS@@
 MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 _REQS = []
 _JB = {str(k): str(v) for k, v in (JSON_BODY or {}).items()}
+_RK = {"query": list((REQ_KEYS or {}).get("query") or []),
+       "form": list((REQ_KEYS or {}).get("form") or []),
+       "files": list((REQ_KEYS or {}).get("files") or [])}
+def _val_for_key(_k):
+    _kl = str(_k).lower()
+    _C = "__OSD_CANARY_7f3a__"
+    if _kl.endswith(("_url", "url", "_uri", "uri")) or "endpoint" in _kl:
+        return "http://127.0.0.1:1/" + _C
+    if "cmd" in _kl or "command" in _kl or "host" in _kl:
+        return _C + "; id"
+    if "template" in _kl or "fragment" in _kl:
+        return "{{7*7}}" + _C
+    if _kl in ("file", "filename", "filepath", "path") or _kl.endswith(("_file", "_filename", "_path")):
+        return "../../" + _C
+    return _C
 _COOKIES = {str(k): str(v) for k, v in (COOKIES or {}).items()}
 _cookie_hdr = "; ".join(f"{k}={v}" for k, v in _COOKIES.items())
 _hdrs = {"Cookie": _cookie_hdr} if _cookie_hdr else {}
@@ -289,7 +305,7 @@ except Exception:
     pass
 
 _rules = []
-def _do_call(_m, _p, _kind, _params, _headers):
+def _do_call(_m, _p, _kind, _params, _headers, _files=None):
     if _m == "GET":
         _client.get(_p, query_string=_params, headers=_headers)
     elif _m == "DELETE":
@@ -298,6 +314,10 @@ def _do_call(_m, _p, _kind, _params, _headers):
         _fn = getattr(_client, _m.lower(), None) or _client.post
         if _kind == "json":
             _fn(_p, json=_params, headers=_headers)
+        elif _files:
+            _d2 = dict(_params or {})
+            _d2.update(_files)
+            _fn(_p, data=_d2, content_type="multipart/form-data", headers=_headers)
         else:
             _fn(_p, data=_params, headers=_headers)
 if REPLAY:
@@ -308,18 +328,22 @@ if REPLAY:
     _rcookies = {str(k): str(v) for k, v in (_r.get("cookies") or {}).items()}
     _set_cookies(_rcookies)
     _rh = {"Cookie": "; ".join(f"{k}={v}" for k, v in _rcookies.items())} if _rcookies else {}
+    _rfiles = {str(k): (io.BytesIO(b"__OSD_CANARY_7f3a__"), str(v))
+               for k, v in (_r.get("files") or {}).items()}
     ta.current_route = {"route": _p, "method": _m}
     tb.current_route = ta.current_route
     pc.current_route = ta.current_route
     try:
         _kind = str(_r.get("kind") or "")
-        _do_call(_m, _p, _kind, _params, _rh)
+        _do_call(_m, _p, _kind, _params, _rh, _rfiles)
         out["routes_tried"] = 1
         _rq = {"route": _p, "method": _m,
                "kind": _kind or ("form" if _m in ("POST", "PUT", "PATCH", "DELETE") else "query"),
                "params": _params}
         if _rcookies:
             _rq["cookies"] = _rcookies
+        if _rfiles:
+            _rq["files"] = {k: v[1] for k, v in _rfiles.items()}
         _REQS.append(_rq)
     except Exception:
         pass
@@ -353,7 +377,10 @@ for _rule in _rules:
                        "filename": "__OSD_CANARY_7f3a__",
                        "path": "__OSD_CANARY_7f3a__",
                        "template": "__OSD_CANARY_7f3a__",
-                       "code": "__OSD_CANARY_7f3a__"}
+                       "code": "__OSD_CANARY_7f3a__",
+                       "xml": "<a>__OSD_CANARY_7f3a__</a>"}
+                for _k in _RK["query"]:
+                    _qs[str(_k)] = _val_for_key(_k)
                 _qs.update(PARAMS or {})
                 _rq = {"route": _path, "method": _m, "kind": "query",
                        "params": {str(_k): str(_v) for _k, _v in _qs.items()}}
@@ -380,14 +407,24 @@ for _rule in _rules:
                          "template": "__OSD_CANARY_7f3a__",
                          "code": "__OSD_CANARY_7f3a__",
                          "filename": "__OSD_CANARY_7f3a__",
-                         "cmd": "__OSD_CANARY_7f3a__"}
+                         "cmd": "__OSD_CANARY_7f3a__",
+                         "xml": "<a>__OSD_CANARY_7f3a__</a>"}
+                for _k in _RK["form"]:
+                    _form[str(_k)] = _val_for_key(_k)
                 _form.update(PARAMS or {})
+                _files = None
+                if _RK["files"]:
+                    _files = {str(_k): (io.BytesIO(b"__OSD_CANARY_7f3a__"),
+                                        "../../__OSD_CANARY_7f3a__.txt")
+                              for _k in _RK["files"]}
                 _rq = {"route": _path, "method": _m, "kind": "form",
                        "params": {str(_k): str(_v) for _k, _v in _form.items()}}
                 if _COOKIES:
                     _rq["cookies"] = dict(_COOKIES)
+                if _files:
+                    _rq["files"] = {k: v[1] for k, v in _files.items()}
                 _REQS.append(_rq)
-                _do_call(_m, _path, "form", _form, _hdrs)
+                _do_call(_m, _path, "form", _form, _hdrs, _files)
             out["routes_tried"] += 1
         except Exception:
             pass
@@ -1055,7 +1092,7 @@ def detect_project_entry_flask(target: Path) -> Optional[dict[str, Any]]:
     cands = [p for p in target.rglob("*.py")
              if "venv" not in p.as_posix() and "node_modules" not in p.as_posix()
              and "__pycache__" not in p.as_posix()]
-    cands.sort(key=lambda p: len(p.relative_to(target).parts))
+    cands.sort(key=lambda p: (len(p.relative_to(target).parts), _flask_file_priority(p)))
     for p in cands:
         try:
             if _is_flask_app_source(p.read_text(encoding="utf-8", errors="ignore")):
@@ -1505,6 +1542,13 @@ def _settings_module(project_root: Path) -> Optional[str]:
     return ".".join(rel.parts)
 
 
+def _flask_file_priority(p: Path) -> tuple:
+    """选择 Flask 入口文件时的优先顺序：优先 app/wsgi/main，其次较短名（避免 -ssl 等变体）。"""
+    name = p.name.lower()
+    prio = 0 if name in ("app.py", "application.py", "wsgi.py", "main.py") else 1
+    return (prio, len(name), name)
+
+
 def _find_flask_app_file(file_path: Path) -> Optional[Path]:
     """Blueprint 风格 Flask 工程：向上查找定义 ``Flask(...)`` 实例的文件。
 
@@ -1513,7 +1557,7 @@ def _find_flask_app_file(file_path: Path) -> Optional[Path]:
     """
     cur = file_path.parent
     for _ in range(5):
-        for p in sorted(cur.glob("*.py")):
+        for p in sorted(cur.glob("*.py"), key=_flask_file_priority):
             if p.resolve() == file_path.resolve():
                 continue
             try:
@@ -1571,6 +1615,20 @@ class EntryDriver:
             if settings_mod:
                 return {"kind": "django", "file_path": str(file_path.resolve()),
                         "root": str(proj.resolve()), "settings": settings_mod}
+
+        # 回退：helper/模型/工具等文件本身不含框架字样，但位于可定位的 Flask/FastAPI 工程内
+        # （如 vulpy bad/libuser.py、FastAPI app/services/*.py），仍可走应用级探针触发 sink。
+        if file_path.suffix.lower() == ".py":
+            app_file = _find_flask_app_file(file_path)
+            if app_file is not None:
+                return {"kind": "flask", "file_path": str(file_path.resolve()),
+                        "app_file": str(app_file.resolve()),
+                        "root": str(app_file.parent.resolve())}
+            app_file = _find_fastapi_app_file(file_path)
+            if app_file is not None:
+                return {"kind": "fastapi", "file_path": str(file_path.resolve()),
+                        "root": str(_py_import_root(app_file).resolve()),
+                        "app_file": str(app_file.resolve())}
         return {"kind": "unsupported",
                 "reason": "既非自包含 Flask 应用，也非可定位 settings.py 的 Django 视图"
                           "（可能依赖过重或入口不在本项目内）"}
@@ -1582,6 +1640,40 @@ class EntryDriver:
             return max(1, int(os.environ.get("OPENSOFT_DYNAMIC_MAX_ROUTES") or 80))
         except ValueError:
             return 80
+
+    @staticmethod
+    def _request_key_sections(finding: Finding) -> dict[str, list[str]]:
+        """从 Finding 所在函数 AST 源码提取 Flask 请求键：query/form/files（供探针精确构造请求）。"""
+        fp = Path(str(finding.file_path or ""))
+        try:
+            src = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return {"query": [], "form": [], "files": []}
+        snippet = src
+        try:
+            import ast as _ast
+            tree = _ast.parse(src)
+            line = int(getattr(getattr(finding, "location", None), "start_line", 0) or 0)
+            best = None
+            for node in _ast.walk(tree):
+                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    end = getattr(node, "end_lineno", None) or node.lineno
+                    if node.lineno <= line <= end and (best is None or
+                                                       (end - node.lineno) <
+                                                       (best[1] - best[0])):
+                        best = (node.lineno, end)
+            if best:
+                snippet = "\n".join(src.splitlines()[best[0] - 1:best[1]])
+        except Exception:  # noqa: BLE001
+            pass
+        files = set(re.findall(
+            r"(?:files|FILES)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", snippet))
+        query = set(re.findall(
+            r"(?:args|GET|query_params)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", snippet))
+        form = set(re.findall(
+            r"(?:form|POST)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", snippet))
+        return {"query": sorted(query)[:20], "form": sorted(form)[:20],
+                "files": sorted(files)[:10]}
 
     @staticmethod
     def _deser_cookie_payloads(finding: Finding) -> dict[str, str]:
@@ -1748,11 +1840,13 @@ class EntryDriver:
             Path(app_file or finding.file_path), workspace_root, target_root)
         cookies = self._deser_cookie_payloads(finding)
         json_body = self._json_body_payloads(finding)
+        req_keys = self._request_key_sections(finding)
         return (_FLASK_PROBE_TEMPLATE
                 .replace("@@FILE@@", json.dumps(container_path))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
                 .replace("@@COOKIES@@", json.dumps(cookies))
                 .replace("@@JSON_BODY@@", json.dumps(json_body))
+                .replace("@@REQ_KEYS@@", json.dumps(req_keys))
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 

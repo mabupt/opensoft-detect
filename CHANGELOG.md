@@ -77,6 +77,10 @@
 - **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
   自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
   Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
+- **动态多样性增强（种类数优先）**：`EntryDriver.detect` 对不含框架字样的 helper/模型文件回退到
+  工程级 Flask/FastAPI 入口；Flask 探针从 AST 提取 `request.args/form/files` 键，支持 multipart 文件上传
+  （filename 路径遍历载荷）与 XML 载荷；请求/PoC 记录 `files` 并可单请求复验；最小上传样例
+  `open()` 路径遍历动态 confirmed（track_b=1）。
 - **LLM 参数规划覆盖 Flask**：动态阶段对 Flask 候选同样调用 `poc_writer` 角色规划请求参数
   （JSON/表单/query 合并，仍只影响参数，confirmed 只看动态证据）；`eval_realvuln_batch.py` 新增
   `--scope core` 子集评测（只评闭环主攻类别）。
