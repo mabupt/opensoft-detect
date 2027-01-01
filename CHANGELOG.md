@@ -77,6 +77,10 @@
 - **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
   自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
   Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
+- **Flask 手写 session 注入**：AST 提取 `session['key']`/`session.get('key')` 键（Finding 所在文件优先，
+  回退工程扫描）并通过 `session_transaction()` 注入占位会话，解锁手写 `if 'username' not in session`
+  的受保护路由；threatbyte `/upload` 路径遍历动态 confirmed（`open`，track_b=1）且 PoC 复验通过
+  （`files={"file":"../../__OSD_CANARY_7f3a__.txt"}`，`routes_tried=1`）。
 - **动态多样性增强（种类数优先）**：`EntryDriver.detect` 对不含框架字样的 helper/模型文件回退到
   工程级 Flask/FastAPI 入口；Flask 探针从 AST 提取 `request.args/form/files` 键，支持 multipart 文件上传
   （filename 路径遍历载荷）与 XML 载荷；请求/PoC 记录 `files` 并可单请求复验；最小上传样例

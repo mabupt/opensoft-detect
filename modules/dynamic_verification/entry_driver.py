@@ -260,6 +260,7 @@ PARAMS = @@PARAMS@@
 COOKIES = @@COOKIES@@
 JSON_BODY = @@JSON_BODY@@
 REQ_KEYS = @@REQ_KEYS@@
+SESSION_KEYS = @@SESSION_KEYS@@
 MAX_ROUTES = @@MAX_ROUTES@@
 REPLAY = @@REPLAY@@
 _REQS = []
@@ -294,6 +295,13 @@ def _set_cookies(_cks):
         except Exception:
             pass
 _set_cookies(_COOKIES)
+try:
+    if SESSION_KEYS:
+        with _client.session_transaction() as _ss:
+            for _sk, _sv in dict(SESSION_KEYS).items():
+                _ss[_sk] = _sv
+except Exception:
+    pass
 # 预构造载荷：若模块定义 User 之类，则给反序列化端点一个合法 pickle 载荷
 _payload = None
 try:
@@ -335,7 +343,6 @@ if REPLAY:
     pc.current_route = ta.current_route
     try:
         _kind = str(_r.get("kind") or "")
-        _do_call(_m, _p, _kind, _params, _rh, _rfiles)
         out["routes_tried"] = 1
         _rq = {"route": _p, "method": _m,
                "kind": _kind or ("form" if _m in ("POST", "PUT", "PATCH", "DELETE") else "query"),
@@ -345,6 +352,7 @@ if REPLAY:
         if _rfiles:
             _rq["files"] = {k: v[1] for k, v in _rfiles.items()}
         _REQS.append(_rq)
+        _do_call(_m, _p, _kind, _params, _rh, _rfiles)
     except Exception:
         pass
 else:
@@ -1676,6 +1684,61 @@ class EntryDriver:
                 "files": sorted(files)[:10]}
 
     @staticmethod
+    def _session_keys_for_finding(finding: Finding, target_root: Optional[Path] = None) -> dict[str, Any]:
+        """从 Finding 所在文件/工程源码提取手写 session 键，生成占位会话值（抗手写登录检查）。"""
+        import re as _re
+        pat = _re.compile(
+            r"(?:flask\.)?session\s*(?:\.\s*get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]")
+        keys: list[str] = []
+        try:
+            fp = Path(str(finding.file_path or ""))
+            if fp.is_file():
+                keys.extend(pat.findall(fp.read_text(encoding="utf-8", errors="ignore")))
+        except OSError:
+            pass
+        if not keys and target_root is not None:
+            try:
+                root = Path(target_root)
+                if root.is_dir():
+                    files = []
+                    for p in root.rglob("*.py"):
+                        if any(part in {"venv", ".venv", "node_modules", "__pycache__", ".git"}
+                               for part in p.parts):
+                            continue
+                        files.append(p)
+                        if len(files) >= 300:
+                            break
+                    for p in files:
+                        try:
+                            keys.extend(pat.findall(
+                                p.read_text(encoding="utf-8", errors="ignore")))
+                        except OSError:
+                            continue
+                        if len(set(keys)) >= 15:
+                            break
+            except Exception:  # noqa: BLE001
+                pass
+        out: dict[str, Any] = {}
+        for k in sorted(set(keys))[:15]:
+            kl = k.lower()
+            if any(w in kl for w in ("admin", "is_super", "superuser")):
+                v: Any = True
+            elif kl.startswith(("is_", "has_")) or "logged" in kl:
+                v = True
+            elif kl in ("user_id", "uid", "id") or kl.endswith("_id"):
+                v = 1
+            elif "email" in kl:
+                v = "probe@example.com"
+            elif "role" in kl:
+                v = "admin"
+            elif "user" in kl or "name" in kl or "login" in kl:
+                v = "probe"
+            else:
+                v = "probe"
+            out[k] = v
+        return out
+
+    @staticmethod
     def _deser_cookie_payloads(finding: Finding) -> dict[str, str]:
         """为反序列化类 Finding 构造携带 canary 的 cookie 载荷（通用：按源码读取的 cookie 名）。
 
@@ -1841,12 +1904,15 @@ class EntryDriver:
         cookies = self._deser_cookie_payloads(finding)
         json_body = self._json_body_payloads(finding)
         req_keys = self._request_key_sections(finding)
+        session_keys = self._session_keys_for_finding(
+            finding, target_root if target_root is not None else workspace_root)
         return (_FLASK_PROBE_TEMPLATE
                 .replace("@@FILE@@", json.dumps(container_path))
                 .replace("@@PARAMS@@", json.dumps({str(k): str(v) for k, v in (params or {}).items()}))
                 .replace("@@COOKIES@@", json.dumps(cookies))
                 .replace("@@JSON_BODY@@", json.dumps(json_body))
                 .replace("@@REQ_KEYS@@", json.dumps(req_keys))
+                .replace("@@SESSION_KEYS@@", json.dumps(session_keys))
                 .replace("@@MAX_ROUTES@@", str(self._max_routes()))
                 .replace("@@REPLAY@@", repr(replay or None)))
 
