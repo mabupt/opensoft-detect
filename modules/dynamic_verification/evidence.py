@@ -434,6 +434,9 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
             location_kind = "sink_line"
             if not host_file or host_file.startswith("/") or _is_library_path(host_file):
                 # 库内/worker 线程 sink（如 aiosqlite）：调用栈无目标工程帧，按路由映射到处理函数
+                # 仅限 DB-API 执行类 sink；测试客户端/框架内部调用不得映射成业务路由 SSRF。
+                if sink not in ("execute", "executemany", "executescript"):
+                    continue
                 hit = _resolve_route_handler(getattr(config, "target", ""), route, method)
                 if hit is None:
                     continue

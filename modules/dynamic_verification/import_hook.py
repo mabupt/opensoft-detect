@@ -36,6 +36,26 @@ from modules.dynamic_verification.track_b import TaintChecker
 
 logger = logging.getLogger("opensoft_detect.dynamic_verification.import_hook")
 
+#: 网络客户端实例方法 sink（用于过滤 TestClient 等非目标 HTTP 客户端自身调用）
+_NETWORK_METHOD_SINKS: frozenset[str] = frozenset(
+    {"get", "post", "put", "delete", "patch", "head", "request"})
+_NETWORK_CLIENT_ROOTS: frozenset[str] = frozenset({"httpx", "requests", "aiohttp"})
+
+
+def _is_foreign_client_call(sink_name: str, args: tuple[Any, ...]) -> bool:
+    """是否为第三方/框架 HTTP 客户端（如 Starlette TestClient）的实例方法调用。
+
+    探针本身通过 TestClient 发请求；若把它的 ``request`` 当作 SSRF sink 会制造大量
+    路由级假阳性。只对真实网络库（httpx/requests/aiohttp）自身的实例打点。
+    """
+    if sink_name not in _NETWORK_METHOD_SINKS or not args:
+        return False
+    first = args[0]
+    if isinstance(first, (str, bytes, dict, list, tuple, int, float, type(None))):
+        return False
+    root = type(first).__module__.split(".", 1)[0]
+    return root not in _NETWORK_CLIENT_ROOTS
+
 #: 需整体替换的危险内建函数
 #: 注意：不含 compile —— 模块导入/类创建期高频调用，包装会干扰框架（如 starlette 类定义）
 BUILTIN_SINKS: tuple[str, ...] = ("eval", "exec", "open")
@@ -53,11 +73,15 @@ CARRIER_SINKS: dict[str, tuple[str, ...]] = {
     # SQL：由 _patch_dbapi_connect 对 DB-API 驱动 connect 返回代理统一拦截（execute 等）
     # 哈希：弱算法类漏洞的"策略断言"入口（md5/sha1/new/pbkdf2_hmac）
     "hashlib": ("md5", "sha1", "sha256", "new", "pbkdf2_hmac"),
-    # SSRF：把用户可控 URL 交给网络库
+    # SSRF：把用户可控 URL 交给网络库（含常见 Client/Session 实例方法）
     "requests": ("get", "post", "put", "delete", "patch", "head", "request"),
+    "requests.Session": ("get", "post", "put", "delete", "patch", "head", "request"),
     "urllib.request": ("urlopen",),
     "httpx": ("get", "post", "request"),
+    "httpx.Client": ("get", "post", "put", "delete", "patch", "head", "request"),
+    "httpx.AsyncClient": ("get", "post", "put", "delete", "patch", "head", "request"),
     "aiohttp": ("get", "post", "put", "delete", "patch", "request"),
+    "aiohttp.ClientSession": ("get", "post", "put", "delete", "patch", "request"),
     # 不安全 YAML 反序列化
     "yaml": ("load", "unsafe_load"),
     # XXE / 不安全 XML 解析
@@ -504,7 +528,7 @@ class SinkPatcherFinder:
 
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             # 未启用该 sink 时直通（open 等默认关闭以降低噪音）
-            if sink_name in enabled:
+            if sink_name in enabled and not _is_foreign_client_call(sink_name, args):
                 stack = _capture_app_stack()
                 c_file = stack[0][0] if stack else ""
                 c_line = stack[0][1] if stack else 0

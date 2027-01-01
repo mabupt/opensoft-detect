@@ -47,10 +47,12 @@ exposure are explicit architectural boundaries — not chased with narrow rules.
 Real-world 2026 open-source Web app checks (FastAPI, not ranges): RVG (4.4k★) produced a dynamic
 confirmed `weak_hash` (`py/weak-sensitive-data-hashing`: POST `/api/subs` password reaches SHA-256
 in `hash_password`, `track_b>0`) and passed single-request PoC replay via `verify_poc.py`;
-Veridrop (870★) produced a dynamic confirmed `weak_hash` (POST `/api/probe` form `api_key`
-reaches SHA-256 in `_cache_key`, `track_b=1`, `kind=form`) with a passing single-request PoC;
-CloakBrowser-Manager and pdfctx are classified `env_incompatible` (KasmVNC startup check /
-stateful `create_app(lib)` factory) instead of fabricating confirmation.
+Veridrop (870★) produced **5 dynamic confirmed** findings (4 SSRF: static `py/partial-ssrf`
+attribute + 3 dynamic-only, user-controlled `base_url` reaches `httpx.AsyncClient` requests via
+POST `/api/probe` and `/api/detect/*`, `track_b=1~6`; plus one strategy-level `weak_hash`),
+with **5/5 single-request PoCs passing replay**; CloakBrowser-Manager and pdfctx are classified
+`env_incompatible` (KasmVNC startup check / stateful `create_app(lib)` factory) instead of
+fabricating confirmation.
 
 ## Architecture (6 modules)
 

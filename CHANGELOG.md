@@ -63,6 +63,11 @@
   （int/float/uuid 保持合法值）；通用参数补充 `base_url/api_key/model` 等并保证 URL 类参数带 `http://` 前缀；
   运行依赖补 `jinja2`（`verify_poc.py` 同步）；`_provision_install.py` 安装 pyproject 非 dev/test 的
   optional-dependencies。包导入失败时不再被 spec 回退错误掩盖。
+- **SSRF 动态打点覆盖 Client/Session 实例方法**：`httpx.Client/AsyncClient`、`requests.Session`、
+  `aiohttp.ClientSession` 的 get/post/request 等方法接入打点（同时在包装器里跳过 Starlette
+  `TestClient` 等非目标 HTTP 客户端自身调用，避免把探针请求误判为 SSRF；库内证据的
+  路由处理函数回退仅限 DB 执行类 sink）；URL 类参数值确保带 `http://` 前缀；
+  表单回退后统一记录 `kind=form` 使 PoC 单请求复验一致。
 - **Django 探针只读工作目录**：`/workspace` 只读导致 `views.py` 写 `app.log` 报
   `Read-only file system`，所有具体页面 500（confirmed 28 → 1）；探针 `os.chdir(_ROOT)` 到可写副本根后恢复。
 - **探针写坏被测源码**：沙箱始终使用被测工程副本挂载（仓库内 `/workspace`、仓库外 `/target`）。

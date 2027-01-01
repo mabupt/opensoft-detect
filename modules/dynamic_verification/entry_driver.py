@@ -1258,6 +1258,9 @@ for _uk in ("url", "base_url", "endpoint", "callback_url", "webhook", "target_ur
     _bag.setdefault(_uk, "http://127.0.0.1:1/" + _CAN)
 _bag.update({str(k): str(v) for k, v in (JSON_BODY or {}).items()})
 _bag.update(PARAMS or {})
+for _uk in ("url", "base_url", "endpoint", "callback_url", "webhook", "target_url"):
+    if _uk in _bag and not str(_bag[_uk]).startswith(("http://", "https://")):
+        _bag[_uk] = "http://127.0.0.1:1/" + str(_bag[_uk])
 out = {"track_a": 0, "track_b": 0, "policy": 0, "policy_samples": [],
        "routes_tried": 0, "auth_bypass": []}
 if REPLAY:
@@ -1312,9 +1315,8 @@ for _r in _routes:
                 _rq_kind = "json"
                 _resp = _client.request(_m, _path, json=_bag)
                 if _resp.status_code == 422:   # Form(...) 端点：回退表单编码
-                    _resp2 = _client.request(_m, _path, data=_bag)
-                    if _resp2.status_code != 422:
-                        _rq_kind = "form"
+                    _client.request(_m, _path, data=_bag)
+                    _rq_kind = "form"
             out["routes_tried"] += 1
             _REQS.append({"route": _path, "method": _m, "kind": _rq_kind,
                           "params": {str(_k): str(_v) for _k, _v in _bag.items()}})

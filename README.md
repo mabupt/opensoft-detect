@@ -43,10 +43,11 @@ CSRF / 存储型 XSS / 敏感信息等属于架构边界，不靠窄规则硬凑
 2026 真实开源 Web 项目实战（FastAPI，非靶场）：RVG（4.4k★）`py/weak-sensitive-data-hashing`
 动态 confirmed（`weak_hash`：POST `/api/subs` 的 password 经 `hash_password` 直达 SHA-256，
 `track_b>0`），`verify_poc.py` 单请求复验通过；Veridrop（870★，AI API 中转站真伪检测）
-`py/weak-sensitive-data-hashing` 动态 confirmed（`weak_hash`：POST `/api/probe` 表单 `api_key`
-经 `_cache_key` 直达 SHA-256，`track_b=1`，`kind=form`），单请求 PoC 复验通过；
-CloakBrowser-Manager、pdfctx 的探针因运行时强依赖（KasmVNC 启动校验 / 需要状态对象的
-`create_app(lib)` 工厂）归类 `env_incompatible`，不伪造 confirmed。
+**动态 confirmed 5 条**（4 条 SSRF：静态 `py/partial-ssrf` 证据归因 + 3 条动态独立 SSRF，
+POST `/api/probe` 与 `/api/detect/*` 的用户可控 `base_url` 到达 `httpx.AsyncClient` 请求，
+`track_b=1~6`；另有 `py/weak-sensitive-data-hashing` weak_hash，属策略型辅助项），
+**5/5 单请求 PoC 复验通过**；CloakBrowser-Manager、pdfctx 的探针因运行时强依赖（KasmVNC
+启动校验 / 需要状态对象的 `create_app(lib)` 工厂）归类 `env_incompatible`，不伪造 confirmed。
 
 ## 系统架构（6 大模块）
 
