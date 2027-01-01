@@ -1,0 +1,10 @@
+rules:
+  - id: template.unsafe-safe-filter
+    languages: [generic]
+    message: 模板表达式使用 | safe 关闭自动转义，用户可控内容可导致 XSS（CWE-79）
+    severity: HIGH
+    metadata:
+      category: security
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      confidence: MEDIUM
+    pattern-regex: '\{\{[^}]*\|\s*safe\s*\}\}'

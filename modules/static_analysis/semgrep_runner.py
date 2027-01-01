@@ -61,6 +61,19 @@ class SemgrepRunner(AnalyzerBase):
             entry["path"] for entry in iter_scan_scope(manifest)
             if Path(entry.get("path", "")).is_file()
         ]
+        # 附加模板文件（Jinja/Django/HTML）：Python 引擎默认不扫模板，
+        # 但模板 XSS（|safe / autoescape off）属于核心闭环类别，交由 generic 规则扫描。
+        try:
+            root = Path(str(manifest.get("target") or "")).resolve()
+            if root.is_dir():
+                exts = {".html", ".htm", ".jinja", ".j2", ".jinja2", ".tpl"}
+                skip = {"venv", ".venv", "node_modules", "__pycache__", ".git"}
+                tpls = [p for p in root.rglob("*")
+                        if p.is_file() and p.suffix.lower() in exts
+                        and not any(part in skip for part in p.parts)]
+                targets.extend(str(p) for p in tpls[:1500])
+        except Exception:  # noqa: BLE001
+            pass
         if not targets:
             logger.warning("scan_scope 为空，Semgrep 无需扫描。")
             return []

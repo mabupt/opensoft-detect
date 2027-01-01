@@ -77,6 +77,10 @@
 - **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
   自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
   Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
+- **模板 XSS（Jinja/Django `| safe`）**：新增 Semgrep generic 规则 `template.unsafe-safe-filter`
+  （CWE-79）；SemgrepRunner 自动附加扫描 `.html/.jinja/.j2` 等模板文件（Python 引擎默认不扫模板）。
+  threatbyte 全链路：最终报告 TP 4→7 / FN 22→19 / FP 5 不变，F3 16.5→28.5；core 子集 TP 3→6 /
+  recall 0.429→0.857 / F3 44.1→84.5（模板 Finding 经 LLM triage→agent 改判 TP）。
 - **LLM 排除策略收紧**：只有高置信非凭据 `false_positive` 保持自动排除；中/低置信 FP 与
   硬编码凭据/密钥类 FP 降为 `unverified`（报告归 possible，进入复核）；prompt v1.8 明确
   SECRET_KEY 等实际使用密钥即使位于 config/初始化/测试种子也应判 TP，FP 必须 high 置信。
