@@ -54,6 +54,10 @@
 
 ### 修复
 
+- **FastAPI 探针包感知导入与 lifespan**：按导入根把 `pkg.mod` 以包方式导入（修复
+  `attempted relative import with no known parent package`；覆盖 `src/pdfctx/api.py`、
+  `backend/main.py` 等真实工程布局），支持零参应用工厂、TestClient 使用 `base_url=http://localhost`
+  以通过 Host 白名单；进入 lifespan（startup 建表等），启动失败归类 `env_incompatible` 而非误判无漏洞。
 - **Django 探针只读工作目录**：`/workspace` 只读导致 `views.py` 写 `app.log` 报
   `Read-only file system`，所有具体页面 500（confirmed 28 → 1）；探针 `os.chdir(_ROOT)` 到可写副本根后恢复。
 - **探针写坏被测源码**：沙箱始终使用被测工程副本挂载（仓库内 `/workspace`、仓库外 `/target`）。

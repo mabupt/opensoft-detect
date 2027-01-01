@@ -1140,13 +1140,32 @@ ta, tb, pc = SinkCallTracker(), TaintChecker(), PolicyChecker()
 tb.add_canary("__OSD_CANARY_7f3a__")
 SinkPatcherFinder(ta, tb, policy=pc).install()
 
-_spec = importlib.util.spec_from_file_location("_probe_app", @@APPFILE@@)
-_mod = importlib.util.module_from_spec(_spec)
-sys.modules["_probe_app"] = _mod
+_mod = None
+_MAPPED_PATH = @@APPFILE@@
 try:
-    _spec.loader.exec_module(_mod)
+    _rel = os.path.relpath(_MAPPED_PATH, _ROOT).replace("\\", "/")
+    _parts = _rel.split("/")
+    if (not _rel.startswith("..") and _parts[-1].endswith(".py")
+            and len(_parts) > 1 and all(_p.isidentifier() for _p in _parts[:-1])):
+        _d = _ROOT; _ok = True
+        for _p in _parts[:-1]:
+            _d = os.path.join(_d, _p)
+            if not os.path.isfile(os.path.join(_d, "__init__.py")):
+                _ok = False; break
+        if _ok:
+            _stem = _parts[-1][:-3]
+            _modname = ".".join(_parts[:-1] + ([] if _stem == "__init__" else [_stem]))
+            _mod = importlib.import_module(_modname)
 except Exception as _e:
-    print(json.dumps({"error": "import_failed", "detail": str(_e)[:400]})); sys.exit(0)
+    _mod = None; _IMPORT_ERR = str(_e)[:400]
+if _mod is None:
+    _spec = importlib.util.spec_from_file_location("_probe_app", _MAPPED_PATH)
+    _mod = importlib.util.module_from_spec(_spec)
+    sys.modules["_probe_app"] = _mod
+    try:
+        _spec.loader.exec_module(_mod)
+    except Exception as _e:
+        print(json.dumps({"error": "import_failed", "detail": str(_e)[:400]})); sys.exit(0)
 
 _app = None
 for _v in list(vars(_mod).values()):
@@ -1155,9 +1174,31 @@ for _v in list(vars(_mod).values()):
 if _app is None:
     _app = getattr(_mod, "app", None)
 if _app is None:
+    # 应用工厂：零参（或全默认参数）的 create_app/make_app/get_app 等
+    import inspect as _inspect
+    for _n in ("create_app", "make_app", "build_app", "get_app", "app_factory"):
+        _fn = getattr(_mod, _n, None)
+        if not callable(_fn):
+            continue
+        try:
+            _sig = _inspect.signature(_fn)
+            if all(_p.default is not _inspect.Parameter.empty or _p.kind in (
+                    _inspect.Parameter.VAR_POSITIONAL, _inspect.Parameter.VAR_KEYWORD)
+                   for _p in _sig.parameters.values()):
+                _cand = _fn()
+                if _cand.__class__.__name__ == "FastAPI":
+                    _app = _cand; break
+        except Exception:
+            continue
+if _app is None:
     print(json.dumps({"error": "no_fastapi_app", "detail": "未找到 FastAPI 实例"})); sys.exit(0)
 
-_client = TestClient(_app, raise_server_exceptions=False)
+_client = TestClient(_app, raise_server_exceptions=False, base_url="http://localhost")
+# 进入 lifespan（startup）：DB 建表/依赖初始化多在 startup 中完成
+try:
+    _client.__enter__()
+except Exception as _e:
+    print(json.dumps({"error": "lifespan_failed", "detail": str(_e)[:400]})); sys.exit(0)
 # 通用认证依赖覆盖：名字含 auth/current_user/token 等的 Depends 返回占位用户
 class _ProbeDummy:
     def __init__(self, *a, **kw):
@@ -1261,6 +1302,10 @@ out["evidence"] = collect_evidence(ta, tb, pc)
 out["stubbed"] = sorted({s for s in _stubs.STUBBED if not s.endswith(".__path__")})[:50]
 out["request_params"] = PARAMS or {}
 out["requests"] = _REQS
+try:
+    _client.__exit__(None, None, None)
+except Exception:
+    pass
 print(json.dumps(out))
 '''
 
@@ -1277,22 +1322,62 @@ if os.path.isdir(_ROOT):
 from fastapi.testclient import TestClient   # 先导入真实框架，再装缺包桩
 from modules.dynamic_verification.stubs import install_stub_finder
 install_stub_finder()
-_spec = importlib.util.spec_from_file_location("_probe_app", @@APPFILE@@)
-_mod = importlib.util.module_from_spec(_spec); sys.modules["_probe_app"] = _mod
+_mod = None
+_MAPPED_PATH = @@APPFILE@@
 try:
-    _spec.loader.exec_module(_mod)
-except Exception as _e:
-    print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": []})); sys.exit(0)
+    _rel = os.path.relpath(_MAPPED_PATH, _ROOT).replace("\\", "/")
+    _parts = _rel.split("/")
+    if (not _rel.startswith("..") and _parts[-1].endswith(".py")
+            and len(_parts) > 1 and all(_p.isidentifier() for _p in _parts[:-1])):
+        _d = _ROOT; _ok = True
+        for _p in _parts[:-1]:
+            _d = os.path.join(_d, _p)
+            if not os.path.isfile(os.path.join(_d, "__init__.py")):
+                _ok = False; break
+        if _ok:
+            _stem = _parts[-1][:-3]
+            _modname = ".".join(_parts[:-1] + ([] if _stem == "__init__" else [_stem]))
+            _mod = importlib.import_module(_modname)
+except Exception:
+    _mod = None
+if _mod is None:
+    _spec = importlib.util.spec_from_file_location("_probe_app", _MAPPED_PATH)
+    _mod = importlib.util.module_from_spec(_spec); sys.modules["_probe_app"] = _mod
+    try:
+        _spec.loader.exec_module(_mod)
+    except Exception as _e:
+        print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": []})); sys.exit(0)
 _app = None
 for _v in list(vars(_mod).values()):
     if _v.__class__.__name__ == "FastAPI":
         _app = _v; break
 if _app is None:
     _app = getattr(_mod, "app", None)
+if _app is None:
+    import inspect as _inspect
+    for _n in ("create_app", "make_app", "build_app", "get_app", "app_factory"):
+        _fn = getattr(_mod, _n, None)
+        if not callable(_fn):
+            continue
+        try:
+            _sig = _inspect.signature(_fn)
+            if all(_p.default is not _inspect.Parameter.empty or _p.kind in (
+                    _inspect.Parameter.VAR_POSITIONAL, _inspect.Parameter.VAR_KEYWORD)
+                   for _p in _sig.parameters.values()):
+                _cand = _fn()
+                if _cand.__class__.__name__ == "FastAPI":
+                    _app = _cand; break
+        except Exception:
+            continue
 _hits = []
 if _app is not None:
     from fastapi.testclient import TestClient
-    _c = TestClient(_app, raise_server_exceptions=False)
+    _c = TestClient(_app, raise_server_exceptions=False, base_url="http://localhost")
+    try:
+        _c.__enter__()
+    except Exception:
+        print(json.dumps({"dast_missing_auth": [], "dast_xss": [], "dast_csrf": [],
+                          "routes_tried": 0, "error": "lifespan_failed"})); sys.exit(0)
     if REPLAY:
         _rr = str(REPLAY.get("route") or "/")
         _rm = str(REPLAY.get("method") or "GET").upper()
@@ -1326,6 +1411,10 @@ if _app is not None:
         if "html" in (_resp.headers.get("content-type") or "").lower() and _raw in _resp.text:
             _hits.append({"route": _path, "method": "GET", "marker": _raw,
                           "status": _resp.status_code})
+try:
+    _c.__exit__(None, None, None)
+except Exception:
+    pass
 print(json.dumps({"dast_missing_auth": [], "dast_xss": _hits[:50], "dast_csrf": []}))
 '''
 

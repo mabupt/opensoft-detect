@@ -541,7 +541,9 @@ def _handle_one(finding: Finding,
         err = str(result.get("error") or "")
         detail = str(result.get("detail") or "")
         skip_reason = "app_unreachable"
-        if err in ("import_failed", "django_setup_failed"):
+        if err == "lifespan_failed":
+            skip_reason = "env_incompatible"
+        elif err in ("import_failed", "django_setup_failed"):
             low = detail.lower()
             env_hints = ("typeerror", "attributeerror", "importerror", "syntaxerror",
                          "nameerror", "cannot import name", "has no attribute",
