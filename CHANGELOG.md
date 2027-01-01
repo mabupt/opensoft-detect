@@ -74,6 +74,9 @@
   的 FastAPI SSTI 路由由此动态 confirmed（track_b=2，Template/from_string）。
 - **依赖供给支持 `requirements/*.in`**（pip-tools 分层清单，优先 common.in/prod.in/base.in）；
   **FastAPI 包结构 root 修正**（app/main.py + app/__init__.py 时 root 取包父目录，保证 `from app import config` 导入）。
+- **Django JSON body 路径验证**：支持 `request.body`/`json.loads` 识别；Django HTTP 探针补 `requests`
+  自身依赖；缺包桩不伪造 `simplejson`（否则 requests.post(json=...) 得到占位对象失败）。最小现代
+  Django 5.2 样例 `/import` JSON YAML 反序列化动态 confirmed（track_b=1，kind=json）。
 - **LLM 排除策略收紧**：只有高置信非凭据 `false_positive` 保持自动排除；中/低置信 FP 与
   硬编码凭据/密钥类 FP 降为 `unverified`（报告归 possible，进入复核）；prompt v1.8 明确
   SECRET_KEY 等实际使用密钥即使位于 config/初始化/测试种子也应判 TP，FP 必须 high 置信。

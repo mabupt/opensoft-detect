@@ -84,7 +84,7 @@ def _verify_dast(poc_path: Path, poc: dict[str, Any], timeout: int = 180) -> dic
     kind = framework or str(entry.get("kind") or "")
     if kind == "django":
         script = driver.build_dast_probe(entry, ws, replay=replay)
-        pip: list[str] = []
+        pip: list[str] = ["requests"]
         run_timeout = max(timeout, 300)
     elif kind == "fastapi":
         script = driver.build_fastapi_dast(entry, ws, replay=replay)
@@ -199,7 +199,7 @@ def verify_one(poc_path: Path, timeout: int = 180) -> dict[str, Any]:
             script = driver.build_django_http_probe(finding, ws, entry, params=params,
                                                     replay=replay)
             replay_used = True
-            pip = []
+            pip = ["requests"]
             run_timeout = max(timeout, 240)
         else:
             script = driver.build_django_probe(finding, ws, entry)

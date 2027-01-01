@@ -509,7 +509,7 @@ def _handle_one(finding: Finding,
             pre_params if pre_params is not None else _llm_request_params(finding, config))
         script = driver.build_django_http_probe(finding, config.paths.workspace_root,
                                                 entry, params=llm_params)
-        pip = []                 # 目标依赖应在沙箱镜像中（如 opensoft/pygoat-django）
+        pip = ["requests"]       # 目标依赖应在沙箱镜像中；requests 是 HTTP 探针自身依赖
         timeout = 240
     else:
         script = driver.build_django_probe(finding, config.paths.workspace_root, entry)
@@ -884,7 +884,7 @@ def _run_route_scan(manifest: dict[str, Any], config: Config,
     else:
         script = driver.build_django_http_probe(dummy, config.paths.workspace_root, entry,
                                                 params={}, routes_override=[])
-        pip = []
+        pip = ["requests"]
         run_timeout = 240
     for dep in _app_requires(target):
         if dep.lower() not in {p.lower() for p in pip}:

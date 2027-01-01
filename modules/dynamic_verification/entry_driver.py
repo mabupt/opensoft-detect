@@ -1705,7 +1705,7 @@ class EntryDriver:
         except Exception:  # noqa: BLE001
             pass
         if not assume_json and not any(t in snippet for t in (
-                "get_json", "request.json", "api.payload", "request.data")):
+                "get_json", "request.json", "api.payload", "request.data", "request.body")):
             return {}
         keys = set(re.findall(r"\.get\s*\(\s*['\"]([A-Za-z_][\w-]*)['\"]", snippet))
         keys |= set(re.findall(r"\[\s*['\"]([A-Za-z_][\w-]*)['\"]\s*\]", snippet))

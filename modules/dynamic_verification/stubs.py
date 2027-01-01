@@ -151,6 +151,7 @@ class _StubLoader(Loader):
 #: 加密后端；伪造占位模块会让它们误以为依赖存在，进而在抽象类/属性上崩溃。
 _NO_STUB_TOP: frozenset[str] = frozenset({
     "cryptography", "Crypto", "nacl", "bcrypt", "cffi", "OpenSSL",
+    "simplejson",  # requests 可选 JSON 后端；伪造会让 requests.post(json=...) 得到占位对象
 })
 
 
