@@ -1727,13 +1727,18 @@ class EntryDriver:
                 snippet = "\n".join(src.splitlines()[best[0] - 1:best[1]])
         except Exception:  # noqa: BLE001
             pass
-        files = set(re.findall(
-            r"(?:files|FILES)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", snippet))
-        query = set(re.findall(
-            r"(?:args|GET|query_params)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", snippet))
-        form = set(re.findall(
-            r"(?:form|POST)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", snippet))
-        return {"query": sorted(query)[:20], "form": sorted(form)[:20],
+        # 合并整文件键（不仅是 Finding 所在函数）：探针会遍历应用所有路由，
+        # 其他路由（如 /lookup 的 address）也需要其请求键才能触发动态独立发现。
+        sources = [snippet, src]
+        files, query, form = set(), set(), set()
+        for _src in sources:
+            files |= set(re.findall(
+                r"(?:files|FILES)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", _src))
+            query |= set(re.findall(
+                r"(?:args|GET|query_params)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", _src))
+            form |= set(re.findall(
+                r"(?:form|POST)\s*(?:\.get\s*\(\s*|\[\s*)['\"]([A-Za-z_][\w-]*)['\"]", _src))
+        return {"query": sorted(query)[:30], "form": sorted(form)[:30],
                 "files": sorted(files)[:10]}
 
     @staticmethod
