@@ -23,17 +23,21 @@ jobs:
             // 跳过机器人自己发的，防止死循环
             if (context.payload.sender.type === 'Bot') return;
 
+            const body = [
+              '## 👋 感谢提交 Issue！',
+              '',
+              '- 已收到，会在 48 小时内回复',
+              '- 为加快定位，请补充：**复现步骤**、**期望与实际行为**、**运行环境**（操作系统 / `python --version`）、是否启用了 `--attempt-dynamic`',
+              '- 能附上 `output/` 中的相关产物片段（如 `findings.json`、`dynamic_findings.json`）会更高效',
+              '- 欢迎直接提交 PR，贡献代码会被优先审查，约定见 [CONTRIBUTING.md](https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/blob/main/CONTRIBUTING.md)',
+              '- 安全漏洞请**不要**公开提交，请按 [SECURITY.md](https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/blob/main/SECURITY.md) 私下反馈',
+              '',
+              '感谢你的支持！'
+            ].join('\n');
+
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: issue.number,
-              body: `## 👋 感谢提交 Issue！
-
-我目前暂时离开，预计考研后回归。
-
-- 你的反馈我已收到，回归后会逐条查看
-- 紧急问题请留言说明，我会定期上线处理
-- 欢迎直接提交 PR，贡献代码会被优先审查
-
-感谢你的耐心与支持！`
+              body: body
             });
