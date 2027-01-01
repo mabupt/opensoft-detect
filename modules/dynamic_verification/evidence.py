@@ -422,6 +422,23 @@ def _container_to_host(container_file: str, config: Any) -> str:
     return f
 
 
+def _host_file_in_scope(host_file: str, config: Any) -> bool:
+    """宿主机路径是否落在 workspace_root/target 内（区分 Linux 绝对路径与未映射容器路径）。"""
+    try:
+        p = Path(host_file).resolve()
+        roots = [Path(config.paths.workspace_root).resolve(),
+                 Path(config.target).resolve()]
+    except Exception:  # noqa: BLE001
+        return False
+    for root in roots:
+        try:
+            p.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
                                    existing: list[Any], config: Any) -> list[Any]:
     """P1：从探针证据中生成**独立于静态告警**的动态 Finding。
@@ -451,7 +468,11 @@ def dynamic_findings_from_evidence(evidence_items: list[dict[str, Any]],
             host_file = _container_to_host(str(ev.get("file") or ""), config)
             line = int(ev.get("line") or 0)
             location_kind = "sink_line"
-            if not host_file or host_file.startswith("/") or _is_library_path(host_file):
+            # Linux 宿主映射后的绝对路径也以 "/" 开头：仅当不在 workspace_root/target
+            # 范围内（真正未映射的容器路径）才走库内/路由回退，避免误杀 Linux 上的动态独立发现。
+            if (not host_file
+                    or (host_file.startswith("/") and not _host_file_in_scope(host_file, config))
+                    or _is_library_path(host_file)):
                 # 库内/worker 线程 sink（如 aiosqlite）：调用栈无目标工程帧，按路由映射到处理函数
                 # 仅限 DB-API 执行类 sink；测试客户端/框架内部调用不得映射成业务路由 SSRF。
                 if sink not in ("execute", "executemany", "executescript"):
