@@ -94,6 +94,8 @@ main.py  ── orchestration (CLI parsing + pipeline scheduling)
 └─ modules/reporting            M5  JSON/HTML reports (CWE-ATT&CK, confidence tiers, fix diffs, per-engine FP rate)
 ```
 
+![Architecture](docs/assets/architecture.svg)
+
 All artifacts land in `output/`: `file_manifest.json` → `findings.json` → `enriched_findings.json`
 → `verified_findings.json` → `dynamic_findings.json` → `final_report.json` / `final_report.html`.
 The dynamic stage also writes `output/pocs/` (single-request PoCs and an index) and
@@ -132,6 +134,9 @@ TokenHub presets also include `tokenhub-hy4-flash`, `tokenhub-deepseek-flash`, `
 ## Quick start
 
 ```bash
+# Zero-dependency self-check (no Semgrep/CodeQL/Docker/LLM needed — verify your env right after cloning)
+python scripts/smoke.py
+
 # Default: static pipeline + report (no container probes)
 python main.py --target <project-path>
 

@@ -87,6 +87,8 @@ main.py  ── 主控流程（CLI 解析 + 流水线调度）
 └─ modules/reporting           模块5  JSON/HTML 报告（CWE-ATT&CK、置信度分级、修复 Diff、分引擎误报率）
 ```
 
+![系统架构](docs/assets/architecture.svg)
+
 产物统一写入 `output/`：`file_manifest.json` → `findings.json` → `enriched_findings.json`
 → `verified_findings.json` → `dynamic_findings.json` → `final_report.json` / `final_report.html`。
 动态阶段另产出 `output/pocs/`（每条结论的单请求 PoC 与索引）和 `output/dynamic_context.json`
@@ -156,6 +158,9 @@ pip install semgrep bandit pip-audit              # 外部静态引擎（可选�
 ## 快速开始
 
 ```bash
+# 零依赖自检（不需要 Semgrep/CodeQL/Docker/LLM，clone 后可直接验证环境）
+python scripts/smoke.py
+
 # 缺省：0→4 静态链路 + 报告（不跑容器探针）
 python main.py --target <项目路径>
 
